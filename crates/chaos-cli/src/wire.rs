@@ -2,8 +2,8 @@ use core::fmt;
 
 use chaos_core::{CoreError, MapKind, MapRegistry, open_payload, seal_payload};
 use chaos_kem::{
-    CHEB_ELEM_LEN, KemError, KemMode, LATTES_ELEM_LEN, PublicKey, SecretKey, decaps,
-    encaps_with_seed,
+    CHEB_ELEM_LEN, KemError, KemMode, LATTES_ELEM_LEN, LWE_CAPSULE_LEN, PublicKey, SecretKey,
+    decaps, encaps_with_seed,
 };
 use zeroize::Zeroizing;
 
@@ -73,6 +73,8 @@ pub enum WireMode {
     Chebyshev = 0x01,
     Lattes = 0x02,
     HybridChaos = 0x03,
+    CnnLwe = 0x04,
+    PqHybridChaos = 0x05,
 }
 
 impl WireMode {
@@ -83,6 +85,8 @@ impl WireMode {
             0x01 => Ok(Self::Chebyshev),
             0x02 => Ok(Self::Lattes),
             0x03 => Ok(Self::HybridChaos),
+            0x04 => Ok(Self::CnnLwe),
+            0x05 => Ok(Self::PqHybridChaos),
             other => Err(CliError::InvalidMode(other)),
         }
     }
@@ -94,6 +98,8 @@ impl WireMode {
             Self::Chebyshev => CHEB_ELEM_LEN,
             Self::Lattes => LATTES_ELEM_LEN,
             Self::HybridChaos => CHEB_ELEM_LEN + LATTES_ELEM_LEN,
+            Self::CnnLwe => LWE_CAPSULE_LEN,
+            Self::PqHybridChaos => CHEB_ELEM_LEN + LATTES_ELEM_LEN + LWE_CAPSULE_LEN,
         }
     }
 
@@ -104,6 +110,8 @@ impl WireMode {
             Self::Chebyshev => "chebyshev",
             Self::Lattes => "lattes",
             Self::HybridChaos => "hybrid-chaos",
+            Self::CnnLwe => "cnn-lwe",
+            Self::PqHybridChaos => "pq-hybrid-chaos",
         }
     }
 
@@ -113,6 +121,8 @@ impl WireMode {
             KemMode::Chebyshev => Self::Chebyshev,
             KemMode::Lattes => Self::Lattes,
             KemMode::HybridChaos => Self::HybridChaos,
+            KemMode::CnnLwe => Self::CnnLwe,
+            KemMode::PqHybridChaos => Self::PqHybridChaos,
         }
     }
 
@@ -122,6 +132,8 @@ impl WireMode {
             PublicKey::Chebyshev(_) => Self::Chebyshev,
             PublicKey::Lattes(_) => Self::Lattes,
             PublicKey::Hybrid { .. } => Self::HybridChaos,
+            PublicKey::CnnLwe(_) => Self::CnnLwe,
+            PublicKey::PqHybrid { .. } => Self::PqHybridChaos,
         }
     }
 }
@@ -307,19 +319,37 @@ pub fn derive_decrypt_key(
         (WireMode::Symmetric, DecryptKey::Identity(_)) => Err(CliError::ModeMismatch),
         (WireMode::Chebyshev, DecryptKey::Identity(sk @ SecretKey::Chebyshev { .. }))
         | (WireMode::Lattes, DecryptKey::Identity(sk @ SecretKey::Lattes { .. }))
-        | (WireMode::HybridChaos, DecryptKey::Identity(sk @ SecretKey::Hybrid { .. })) => {
+        | (WireMode::HybridChaos, DecryptKey::Identity(sk @ SecretKey::Hybrid { .. }))
+        | (WireMode::CnnLwe, DecryptKey::Identity(sk @ SecretKey::CnnLwe { .. }))
+        | (WireMode::PqHybridChaos, DecryptKey::Identity(sk @ SecretKey::PqHybrid { .. })) => {
             let ss = decaps(sk, &header.capsule)?;
             Ok(Zeroizing::new(ss))
         }
         (WireMode::Chebyshev, DecryptKey::Symmetric(_))
         | (WireMode::Chebyshev, DecryptKey::Identity(SecretKey::Lattes { .. }))
         | (WireMode::Chebyshev, DecryptKey::Identity(SecretKey::Hybrid { .. }))
+        | (WireMode::Chebyshev, DecryptKey::Identity(SecretKey::CnnLwe { .. }))
+        | (WireMode::Chebyshev, DecryptKey::Identity(SecretKey::PqHybrid { .. }))
         | (WireMode::Lattes, DecryptKey::Symmetric(_))
         | (WireMode::Lattes, DecryptKey::Identity(SecretKey::Chebyshev { .. }))
         | (WireMode::Lattes, DecryptKey::Identity(SecretKey::Hybrid { .. }))
+        | (WireMode::Lattes, DecryptKey::Identity(SecretKey::CnnLwe { .. }))
+        | (WireMode::Lattes, DecryptKey::Identity(SecretKey::PqHybrid { .. }))
         | (WireMode::HybridChaos, DecryptKey::Symmetric(_))
         | (WireMode::HybridChaos, DecryptKey::Identity(SecretKey::Chebyshev { .. }))
-        | (WireMode::HybridChaos, DecryptKey::Identity(SecretKey::Lattes { .. })) => {
+        | (WireMode::HybridChaos, DecryptKey::Identity(SecretKey::Lattes { .. }))
+        | (WireMode::HybridChaos, DecryptKey::Identity(SecretKey::CnnLwe { .. }))
+        | (WireMode::HybridChaos, DecryptKey::Identity(SecretKey::PqHybrid { .. }))
+        | (WireMode::CnnLwe, DecryptKey::Symmetric(_))
+        | (WireMode::CnnLwe, DecryptKey::Identity(SecretKey::Chebyshev { .. }))
+        | (WireMode::CnnLwe, DecryptKey::Identity(SecretKey::Lattes { .. }))
+        | (WireMode::CnnLwe, DecryptKey::Identity(SecretKey::Hybrid { .. }))
+        | (WireMode::CnnLwe, DecryptKey::Identity(SecretKey::PqHybrid { .. }))
+        | (WireMode::PqHybridChaos, DecryptKey::Symmetric(_))
+        | (WireMode::PqHybridChaos, DecryptKey::Identity(SecretKey::Chebyshev { .. }))
+        | (WireMode::PqHybridChaos, DecryptKey::Identity(SecretKey::Lattes { .. }))
+        | (WireMode::PqHybridChaos, DecryptKey::Identity(SecretKey::Hybrid { .. }))
+        | (WireMode::PqHybridChaos, DecryptKey::Identity(SecretKey::CnnLwe { .. })) => {
             Err(CliError::ModeMismatch)
         }
     }

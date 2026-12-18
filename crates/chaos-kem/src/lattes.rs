@@ -1,7 +1,7 @@
 use chaos_core::cnn_kdf;
 use crypto_bigint::modular::runtime_mod::{DynResidue, DynResidueParams};
 use crypto_bigint::{Encoding, Limb, U256};
-use subtle::{Choice, ConditionallySelectable};
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::KemError;
@@ -28,6 +28,8 @@ const GENERATOR_X_BYTES: [u8; LATTES_ELEM_LEN] = [
 
 const LATTES_SCALAR_KDF_CTX: &[u8] = b"LATTES-256-SCALAR";
 const LATTES_SS_KDF_CTX: &[u8] = b"LATTES-256-SS";
+const LATTES_BLIND_KDF_CTX: &[u8] = b"LATTES-BLIND-V1";
+const LATTES_AUTOBLIND_KDF_CTX: &[u8] = b"LATTES-AUTOBLIND";
 
 type FieldElem = DynResidue<{ U256::LIMBS }>;
 
@@ -50,12 +52,14 @@ impl LattesSecretKey {
 }
 
 /// Evaluate the 256-bit projective `(X:Z)` Lattès rational map for the exact big-endian
-/// 256-bit `scalar` at `x_in` over `F_{p2}` (`p2 = 2^256 - 189`, `A24 = 15343`).
+/// 256-bit `scalar` at `x_in` over `F_{p2}` (`p2 = 2^256 - 189`, `A24 = 15343`) using
+/// projective coordinate blinding derived from `blind_seed`.
 ///
 /// Rejects inputs outside `[2, p2 - 2]` and points collapsing to infinity (`Z == 0`).
-pub fn lattes_eval_u256(
+pub fn lattes_eval_u256_blinded(
     scalar: &[u8; LATTES_ELEM_LEN],
     x_in: &[u8; LATTES_ELEM_LEN],
+    blind_seed: &[u8; 32],
 ) -> Result<[u8; LATTES_ELEM_LEN], KemError> {
     let x_val = U256::from_be_bytes(*x_in);
     if x_val < TWO || x_val > P2_MINUS_2 {
@@ -69,11 +73,21 @@ pub fn lattes_eval_u256(
     let zero = FieldElem::zero(params);
     let one = FieldElem::one(params);
 
+    // Derive nonzero blinding factor r in [1, p2 - 1] from blind_seed.
+    let blind_bytes = Zeroizing::new(cnn_kdf(LATTES_BLIND_KDF_CTX, &[blind_seed]));
+    let r_raw = Zeroizing::new(U256::from_be_bytes(*blind_bytes));
+    let r_candidate = FieldElem::new(&r_raw, params);
+    let r_is_zero = r_candidate.retrieve().ct_eq(&U256::ZERO);
+    let r = FieldElem::conditional_select(&r_candidate, &one, r_is_zero);
+
+    let x_base = r * x1;
+    let z_base = r;
+
     // FP bend: localized constant-structure 256-iteration projective Montgomery ladder state.
     let mut x2 = one;
     let mut z2 = zero;
-    let mut x3 = x1;
-    let mut z3 = one;
+    let mut x3 = x_base;
+    let mut z3 = z_base;
     let mut swap = Choice::from(0u8);
 
     for bit_idx in (0usize..256).rev() {
@@ -93,8 +107,8 @@ pub fn lattes_eval_u256(
         let da = d * a;
         let cb = c * b;
 
-        x3 = (da + cb).square();
-        z3 = x1 * (da - cb).square();
+        x3 = z_base * (da + cb).square();
+        z3 = x_base * (da - cb).square();
         x2 = aa * bb;
         z2 = e * (bb + a24 * e);
     }
@@ -109,6 +123,19 @@ pub fn lattes_eval_u256(
     let z2_inv = z2.pow(&P2_MINUS_2);
     let affine_x = (x2 * z2_inv).retrieve();
     Ok(affine_x.to_be_bytes())
+}
+
+/// Evaluate the 256-bit projective `(X:Z)` Lattès rational map for the exact big-endian
+/// 256-bit `scalar` at `x_in` over `F_{p2}` (`p2 = 2^256 - 189`, `A24 = 15343`).
+///
+/// Routes through `lattes_eval_u256_blinded` with deterministic auto-blinding.
+/// Rejects inputs outside `[2, p2 - 2]` and points collapsing to infinity (`Z == 0`).
+pub fn lattes_eval_u256(
+    scalar: &[u8; LATTES_ELEM_LEN],
+    x_in: &[u8; LATTES_ELEM_LEN],
+) -> Result<[u8; LATTES_ELEM_LEN], KemError> {
+    let blind_seed = Zeroizing::new(cnn_kdf(LATTES_AUTOBLIND_KDF_CTX, &[scalar, x_in]));
+    lattes_eval_u256_blinded(scalar, x_in, &blind_seed)
 }
 
 /// Evaluate the projective `(X:Z)` Lattès rational map over `F_p` for `u128` parameters.
@@ -181,8 +208,13 @@ pub fn lattes_encaps_with_seed(
     eph_seed: &[u8; 32],
 ) -> Result<([u8; LATTES_ELEM_LEN], [u8; 32]), KemError> {
     let eph_sk = LattesSecretKey(derive_clamped_scalar(eph_seed));
-    let raw_ss = Zeroizing::new(lattes_eval_u256(&eph_sk.0, &pk.0)?);
-    let capsule = lattes_eval_u256(&eph_sk.0, &GENERATOR_X_BYTES)?;
+    let blind_ss = Zeroizing::new(cnn_kdf(LATTES_AUTOBLIND_KDF_CTX, &[&eph_sk.0, &pk.0]));
+    let raw_ss = Zeroizing::new(lattes_eval_u256_blinded(&eph_sk.0, &pk.0, &blind_ss)?);
+    let blind_cap = Zeroizing::new(cnn_kdf(
+        LATTES_AUTOBLIND_KDF_CTX,
+        &[&eph_sk.0, &GENERATOR_X_BYTES],
+    ));
+    let capsule = lattes_eval_u256_blinded(&eph_sk.0, &GENERATOR_X_BYTES, &blind_cap)?;
     let shared_secret = cnn_kdf(LATTES_SS_KDF_CTX, &[&pk.0, &capsule, &*raw_ss]);
     Ok((capsule, shared_secret))
 }
@@ -193,7 +225,8 @@ pub fn lattes_decaps(
     pk: &LattesPublicKey,
     capsule: &[u8; LATTES_ELEM_LEN],
 ) -> Result<[u8; 32], KemError> {
-    let raw_ss = Zeroizing::new(lattes_eval_u256(&sk.0, capsule)?);
+    let blind_seed = Zeroizing::new(cnn_kdf(LATTES_AUTOBLIND_KDF_CTX, &[&sk.0, capsule]));
+    let raw_ss = Zeroizing::new(lattes_eval_u256_blinded(&sk.0, capsule, &blind_seed)?);
     let shared_secret = cnn_kdf(LATTES_SS_KDF_CTX, &[&pk.0, capsule, &*raw_ss]);
     Ok(shared_secret)
 }
