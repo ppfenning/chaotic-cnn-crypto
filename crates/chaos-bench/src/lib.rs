@@ -1,5 +1,5 @@
 //! Pure baselines, 2023 Chaos v1 legacy port, NIST SP 800-22 statistical battery,
-//! and 8 executable active cryptanalysis harnesses.
+//! and 9 executable active cryptanalysis harnesses.
 
 #![forbid(unsafe_code)]
 
@@ -10,11 +10,12 @@ pub mod v1_legacy;
 
 pub use attacks::{
     BergamoReport, BruteForcePoint, DifferentialAuditReport, KnownPlaintextReport, LweAttackReport,
-    MalleabilityReport, RoundBiasPoint, ScalingPoint, TimingAuditReport, TwistAttackReport,
-    attack_bergamo_f64_chebyshev, attack_chebyshev_quadratic_twist,
+    MalleabilityReport, RoundBiasPoint, ScalingPoint, ShieldAuditReport, TimingAuditReport,
+    TwistAttackReport, attack_bergamo_f64_chebyshev, attack_chebyshev_quadratic_twist,
     attack_cnn_differential_and_linear_bias, attack_known_plaintext_v1_vs_v2,
     attack_lwe_toy_vs_production, attack_malleability_and_reduced_bruteforce,
-    attack_scaled_bit_asymmetric_race, attack_timing_side_channel_audit,
+    attack_scaled_bit_asymmetric_race, attack_shielded_resilience_and_ct_gate,
+    attack_timing_side_channel_audit,
 };
 pub use baselines::{
     BaselineError, aes256_gcm_roundtrip, chacha20_poly1305_roundtrip, ecc_p256_roundtrip,
