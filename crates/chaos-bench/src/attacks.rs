@@ -1,20 +1,24 @@
-//! Five executable active cryptanalysis harnesses comparing legacy `f64` / unvalidated
-//! chaos schemes against `CNN v2`, `ChebyshevFp`, `LattesFp`, `ECC`, and `RSA`.
+//! Eight executable active cryptanalysis harnesses comparing legacy `f64` / unvalidated
+//! chaos schemes and toy parameters against `CNN v2`, `ChebyshevFp`, `LattesFp`, `CnnLwe-768`,
+//! `ECC`, and `RSA`.
 //!
 //! All attack inputs and PRNG streams are strictly deterministic (zero OS randomness,
 //! zero filesystem I/O). Wall-clock measurements in `attack_scaled_bit_asymmetric_race`
-//! are purely observational metrics and never influence control flow or verdicts.
+//! and `attack_timing_side_channel_audit` are purely observational metrics.
 
 use core::f64::consts::PI;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hint::black_box;
 use std::time::Instant;
 
 use chaos_core::{
-    AeadSession, DEFAULT_RECIPE, FAST_RECIPE, MapRegistry, open_payload, seal_payload,
+    AeadSession, DEFAULT_RECIPE, FAST_RECIPE, Fp64, MapRegistry, cnn_kdf, open_payload,
+    seal_payload,
 };
 use chaos_kem::{
     CHEB_ELEM_LEN, cheb_decaps, cheb_eval_u128, cheb_keygen_from_seed, cheb_validate_element,
-    lattes_eval_u128,
+    lattes_eval_u128, lattes_eval_u256, lattes_eval_u256_blinded, lattes_keygen_from_seed,
+    lwe_decaps, lwe_encaps_with_seed, lwe_keygen_from_seed,
 };
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{RngCore, SeedableRng};
@@ -93,6 +97,54 @@ pub struct MalleabilityReport {
     pub v1_malleable: bool,
     pub v2_tamper_rejected: bool,
     pub brute_force: Vec<BruteForcePoint>,
+}
+
+/// One reduced-round data point from Attack 6's differential and linear bias audit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoundBiasPoint {
+    pub rounds: usize,
+    pub diff_bit_flip_ratio: f64,
+    pub max_linear_bias: f64,
+}
+
+/// Result of Attack 6: Reduced-round CNN differential/linear bias & multi-chunk key ratcheting audit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DifferentialAuditReport {
+    pub trials: usize,
+    pub rounds: Vec<RoundBiasPoint>,
+    pub full_round_diff_ratio: f64,
+    pub full_round_max_linear_bias: f64,
+    pub chunk_0_vs_chunk_1_corr: f64,
+    pub ratcheting_independent: bool,
+}
+
+/// Result of Attack 7: Welch's t-test timing side-channel audit on `Fp64::div_pos` and `LattesFp` blinding.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimingAuditReport {
+    pub samples_per_class: usize,
+    pub sparse_mean_ns: f64,
+    pub dense_mean_ns: f64,
+    pub welch_t_statistic: f64,
+    pub constant_time_div_pass: bool,
+    pub blinding_trials: usize,
+    pub distinct_blind_factors: usize,
+    pub blinding_invariant: bool,
+}
+
+/// Result of Attack 8: Toy LWE short-error lattice search vs production `CnnLwe-768` Core-SVP & FO check.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LweAttackReport {
+    pub toy_dim: usize,
+    pub toy_q: i64,
+    pub toy_eta: i64,
+    pub toy_candidates_checked: u64,
+    pub toy_cracked: bool,
+    pub prod_dim: usize,
+    pub prod_q: i64,
+    pub prod_eta: i64,
+    pub prod_classical_log2_ops: f64,
+    pub prod_quantum_log2_ops: f64,
+    pub fo_implicit_reject_verified: bool,
 }
 
 // ============================================================================
@@ -1031,6 +1083,530 @@ fn reduced_key_from_u64(val: u64) -> [u8; 32] {
     let mut key = [0u8; 32];
     key[..8].copy_from_slice(&val.to_le_bytes());
     key
+}
+
+// ============================================================================
+// Attack 6: Reduced-Round CNN Differential/Linear Bias & Key Ratcheting Audit
+// ============================================================================
+
+const AUDIT_GOLDEN_RATIO: u64 = 0x9E37_79B9_7F4A_7C15;
+
+#[inline]
+const fn audit_quarter_mix(a: u64, b: u64, c: u64, d: u64) -> (u64, u64, u64, u64) {
+    let a = a.wrapping_add(b).wrapping_add(d.wrapping_mul(d ^ 1));
+    let d = (d ^ a).rotate_left(32);
+    let c = c.wrapping_add(d).wrapping_add(b.wrapping_mul(b ^ 1));
+    let b = (b ^ c).rotate_left(24);
+    let a = a.wrapping_add(b).wrapping_add(c.wrapping_mul(c ^ 1));
+    let d = (d ^ a).rotate_left(16);
+    let c = c.wrapping_add(d).wrapping_add(a.wrapping_mul(a ^ 1));
+    let b = (b ^ c).rotate_left(63);
+    (a, b, c, d)
+}
+
+#[inline]
+const fn audit_diffuse_state(s: [u64; 8], round_const: u64) -> [u64; 8] {
+    let s0 = s[0] ^ round_const;
+    let s4 = s[4].wrapping_add(round_const.rotate_left(19));
+    let (a0, b0, c0, d0) = audit_quarter_mix(s0, s[1], s[2], s[3]);
+    let (a1, b1, c1, d1) = audit_quarter_mix(s4, s[5], s[6], s[7]);
+    let (x0, x1, x2, x3) = audit_quarter_mix(a0, b1, c0, d1);
+    let (x4, x5, x6, x7) = audit_quarter_mix(a1, b0, c1, d0);
+    [x0, x1, x2, x3, x4, x5, x6, x7]
+}
+
+fn eval_cnn_reduced_rounds(
+    base_state: &[u64; 8],
+    weights: &[[u64; 8]],
+    registry: &MapRegistry,
+    in_lo: u64,
+    in_hi: u64,
+    rounds: usize,
+) -> (u64, u64) {
+    let mut state = *base_state;
+    state[0] ^= in_lo;
+    state[1] ^= in_hi;
+    if rounds == 0 {
+        return (state[0], state[1]);
+    }
+
+    let Ok(mut neurons) = registry.instantiate_recipe(&DEFAULT_RECIPE, &state) else {
+        return (state[0], state[1]);
+    };
+    let mut refractory = vec![0u64; neurons.len()];
+
+    // FP bend: localized reduced-round CNN permutation loop mirroring `CnnSponge::cnn_permute`.
+    for round in 0..rounds {
+        let perturbation = state[6] ^ state[7];
+        for ((neuron, refr), w) in neurons
+            .iter_mut()
+            .zip(refractory.iter_mut())
+            .zip(weights.iter())
+        {
+            let (next_neuron, sample) = neuron.step(perturbation);
+            *neuron = next_neuron;
+
+            let excitation = sample
+                .as_slice()
+                .iter()
+                .enumerate()
+                .fold(0u64, |acc, (idx, &word)| {
+                    acc ^ word.rotate_left(((idx * 21) & 63) as u32)
+                });
+            let u = excitation.wrapping_sub(*refr);
+
+            for (lane, &weight) in state.iter_mut().zip(w.iter()) {
+                let prod = (u as u128).wrapping_mul(weight as u128);
+                let folded = (prod as u64) ^ ((prod >> 64) as u64);
+                *lane = lane.wrapping_add(folded);
+            }
+
+            *refr = (*refr >> 1)
+                .wrapping_add(*refr >> 2)
+                .wrapping_add(u >> 2);
+        }
+
+        let rc = (round as u64)
+            .wrapping_add(1)
+            .wrapping_mul(AUDIT_GOLDEN_RATIO);
+        state = audit_diffuse_state(state, rc);
+    }
+
+    (state[0], state[1])
+}
+
+fn pearson_corr_bytes(a: &[u8], b: &[u8]) -> f64 {
+    let n = a.len().min(b.len());
+    if n < 2 {
+        return 0.0;
+    }
+    let nf = n as f64;
+    let mean_a = a.iter().take(n).map(|&x| f64::from(x)).sum::<f64>() / nf;
+    let mean_b = b.iter().take(n).map(|&x| f64::from(x)).sum::<f64>() / nf;
+
+    let (cov, var_a, var_b) = a.iter().zip(b.iter()).take(n).fold(
+        (0.0f64, 0.0f64, 0.0f64),
+        |(cov, va, vb), (&xa, &xb)| {
+            let da = f64::from(xa) - mean_a;
+            let db = f64::from(xb) - mean_b;
+            (cov + da * db, va + da * da, vb + db * db)
+        },
+    );
+    let denom = (var_a * var_b).sqrt();
+    if denom <= 1e-12 {
+        0.0
+    } else {
+        cov / denom
+    }
+}
+
+/// Attack 6: Measure reduced-round (`0, 1, 2, 4, 6` rounds) chosen-input differential
+/// bit-flip ratio and max linear parity bias on the CNN permutation, and verify
+/// multi-chunk forward-secure key ratcheting subkey independence.
+pub fn attack_cnn_differential_and_linear_bias(trials: usize) -> DifferentialAuditReport {
+    let n_trials = trials.max(64);
+    let registry = MapRegistry::default();
+    let base_state: [u64; 8] = [
+        0x243F_6A88_85A3_08D3,
+        0x1319_8A2E_0370_7344,
+        0xA409_3822_299F_31D0,
+        0x082E_FA98_EC4E_6C89,
+        0x4528_21E6_38D0_1377,
+        0xBE54_66CF_34E9_0C6C,
+        0xC0AC_29B7_C97C_50DD,
+        0x3F84_D5B5_B547_0917,
+    ];
+    let weights: Vec<[u64; 8]> = (0..DEFAULT_RECIPE.len())
+        .map(|idx| {
+            let rc = (idx as u64)
+                .wrapping_add(1)
+                .wrapping_mul(AUDIT_GOLDEN_RATIO)
+                ^ 0x243F_6A88_85A3_08D3;
+            let mixed = audit_diffuse_state(audit_diffuse_state(base_state, rc), rc.rotate_left(29));
+            [
+                mixed[0] | 1,
+                mixed[1] | 1,
+                mixed[2] | 1,
+                mixed[3] | 1,
+                mixed[4] | 1,
+                mixed[5] | 1,
+                mixed[6] | 1,
+                mixed[7] | 1,
+            ]
+        })
+        .collect();
+
+    // 32 linear mask pairs: first 16 are single-bit identity masks (exposing 0-round linearity),
+    // next 16 are deterministic multi-bit masks.
+    let mut mask_rng = ChaCha20Rng::from_seed([0x61u8; 32]);
+    let masks: Vec<(u128, u128)> = (0..32usize)
+        .map(|i| {
+            if i < 16 {
+                let bit = 1u128 << (i * 8);
+                (bit, bit)
+            } else {
+                let m_in = (u128::from(mask_rng.next_u64()) << 64) | u128::from(mask_rng.next_u64());
+                let m_out =
+                    (u128::from(mask_rng.next_u64()) << 64) | u128::from(mask_rng.next_u64());
+                (m_in | 1, m_out | 1)
+            }
+        })
+        .collect();
+
+    let round_counts = [0usize, 1, 2, 4, 6];
+    let mut round_points = Vec::with_capacity(round_counts.len());
+
+    // FP bend: deterministic trial accumulation across reduced round counts.
+    for &r in &round_counts {
+        let mut rng = ChaCha20Rng::from_seed([0x62u8; 32]);
+        let mut flipped_bits_total: u64 = 0;
+        let mut linear_matches = vec![0u64; masks.len()];
+
+        for t in 0..n_trials {
+            let in_lo = rng.next_u64();
+            let in_hi = rng.next_u64();
+            let flip_bit = t % 128;
+            let (in_lo2, in_hi2) = if flip_bit < 64 {
+                (in_lo ^ (1u64 << flip_bit), in_hi)
+            } else {
+                (in_lo, in_hi ^ (1u64 << (flip_bit - 64)))
+            };
+
+            let (out_lo, out_hi) =
+                eval_cnn_reduced_rounds(&base_state, &weights, &registry, in_lo, in_hi, r);
+            let (out_lo2, out_hi2) =
+                eval_cnn_reduced_rounds(&base_state, &weights, &registry, in_lo2, in_hi2, r);
+
+            flipped_bits_total +=
+                u64::from((out_lo ^ out_lo2).count_ones() + (out_hi ^ out_hi2).count_ones());
+
+            let in_128 = u128::from(in_lo) | (u128::from(in_hi) << 64);
+            let out_128 = u128::from(out_lo) | (u128::from(out_hi) << 64);
+            for (cnt, &(m_in, m_out)) in linear_matches.iter_mut().zip(masks.iter()) {
+                let p_in = (in_128 & m_in).count_ones() & 1;
+                let p_out = (out_128 & m_out).count_ones() & 1;
+                if p_in == p_out {
+                    *cnt += 1;
+                }
+            }
+        }
+
+        let diff_bit_flip_ratio = (flipped_bits_total as f64) / ((n_trials as f64) * 128.0);
+        let max_linear_bias = linear_matches
+            .iter()
+            .map(|&cnt| ((cnt as f64) / (n_trials as f64) - 0.5).abs())
+            .fold(0.0f64, f64::max);
+
+        round_points.push(RoundBiasPoint {
+            rounds: r,
+            diff_bit_flip_ratio,
+            max_linear_bias,
+        });
+    }
+
+    let (full_round_diff_ratio, full_round_max_linear_bias) = round_points
+        .last()
+        .map_or((0.0, 0.5), |pt| (pt.diff_bit_flip_ratio, pt.max_linear_bias));
+
+    // Multi-chunk ratcheting independence check on identical all-zero chunks.
+    let key = [0x63u8; 32];
+    let nonce = [0x64u8; 24];
+    let zeros = vec![0u8; 8192];
+    let (chunk_0_vs_chunk_1_corr, ratcheting_independent) =
+        match AeadSession::new(&key, &nonce, b"ratchet-audit", &DEFAULT_RECIPE, &registry)
+            .and_then(|s0| s0.seal_chunk(0, false, &zeros))
+            .and_then(|(s1, ch0)| s1.seal_chunk(1, true, &zeros).map(|(_, ch1)| (ch0, ch1)))
+        {
+            Ok((ch0, ch1)) => {
+                let corr = pearson_corr_bytes(&ch0.ciphertext, &ch1.ciphertext);
+                let independent = corr.abs() < 0.05 && ch0.ciphertext != ch1.ciphertext;
+                (corr, independent)
+            }
+            Err(_) => (1.0, false),
+        };
+
+    DifferentialAuditReport {
+        trials: n_trials,
+        rounds: round_points,
+        full_round_diff_ratio,
+        full_round_max_linear_bias,
+        chunk_0_vs_chunk_1_corr,
+        ratcheting_independent,
+    }
+}
+
+// ============================================================================
+// Attack 7: Timing Side-Channel Audit (Welch's t-Test) & LattesFp Blinding
+// ============================================================================
+
+/// Pure Welch's two-sample t-test returning `(mean_a, mean_b, t_statistic)`.
+fn welch_t_test(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
+    if a.len() < 2 || b.len() < 2 {
+        return (0.0, 0.0, 0.0);
+    }
+    let na = a.len() as f64;
+    let nb = b.len() as f64;
+    let mean_a = a.iter().sum::<f64>() / na;
+    let mean_b = b.iter().sum::<f64>() / nb;
+    let var_a = a.iter().map(|&x| (x - mean_a).powi(2)).sum::<f64>() / (na - 1.0);
+    let var_b = b.iter().map(|&x| (x - mean_b).powi(2)).sum::<f64>() / (nb - 1.0);
+    let se = (var_a / na + var_b / nb).sqrt();
+    let t = if se <= 1e-12 {
+        0.0
+    } else {
+        (mean_a - mean_b) / se
+    };
+    (mean_a, mean_b, t)
+}
+
+/// Trim the top 5% OS-preemption outliers from a timing sample vector (dudect-style).
+fn trim_top_outliers(samples: &[f64]) -> Vec<f64> {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(|x, y| x.total_cmp(y));
+    let keep = ((sorted.len() * 95) / 100).max(2).min(sorted.len());
+    sorted.truncate(keep);
+    sorted
+}
+
+/// Attack 7: Run Welch's two-sample t-test on constant-time `Fp64::div_pos` comparing
+/// sparse powers-of-two against dense random bit-patterns, and verify `LattesFp`
+/// projective blinding invariance across 16 distinct `blind_seed`s.
+pub fn attack_timing_side_channel_audit(samples: usize) -> TimingAuditReport {
+    const BATCH: usize = 64;
+    const BLINDING_TRIALS: usize = 16;
+
+    let n = samples.max(32);
+    let mut rng = ChaCha20Rng::from_seed([0x71u8; 32]);
+
+    // Pre-generate deterministic sparse (powers-of-two) and dense (high Hamming weight) operands.
+    let sparse_pairs: Vec<(Fp64, Fp64)> = (0..BATCH)
+        .map(|i| {
+            let num_shift = 40 + (i % 20);
+            let den_shift = 40 + ((i + 7) % 16);
+            (
+                Fp64::from_raw(1i64 << num_shift),
+                Fp64::from_raw(1i64 << den_shift),
+            )
+        })
+        .collect();
+    let dense_pairs: Vec<(Fp64, Fp64)> = (0..BATCH)
+        .map(|_| {
+            let raw_a = ((rng.next_u64() & 0x3FFF_FFFF_FFFF_FFFF) | 0x1555_5555_5555_5555) as i64;
+            let raw_b = ((rng.next_u64() & 0x0FFF_FFFF_FFFF_FFFF) | 0x0AAA_AAAA_AAAA_AAAA) as i64;
+            (Fp64::from_raw(raw_a), Fp64::from_raw(raw_b))
+        })
+        .collect();
+
+    // Warmup to stabilize CPU frequency scaling.
+    for _ in 0..32 {
+        for &(a, b) in &sparse_pairs {
+            let _ = black_box(black_box(a).div_pos(black_box(b)));
+        }
+        for &(a, b) in &dense_pairs {
+            let _ = black_box(black_box(a).div_pos(black_box(b)));
+        }
+    }
+
+    let mut sparse_ns = Vec::with_capacity(n);
+    let mut dense_ns = Vec::with_capacity(n);
+
+    // FP bend: interleaved alternating measurement loop canceling drift and order bias.
+    for i in 0..n {
+        if (i & 1) == 0 {
+            let t0 = Instant::now();
+            for &(a, b) in &sparse_pairs {
+                let _ = black_box(black_box(a).div_pos(black_box(b)));
+            }
+            sparse_ns.push(t0.elapsed().as_nanos() as f64 / (BATCH as f64));
+
+            let t1 = Instant::now();
+            for &(a, b) in &dense_pairs {
+                let _ = black_box(black_box(a).div_pos(black_box(b)));
+            }
+            dense_ns.push(t1.elapsed().as_nanos() as f64 / (BATCH as f64));
+        } else {
+            let t1 = Instant::now();
+            for &(a, b) in &dense_pairs {
+                let _ = black_box(black_box(a).div_pos(black_box(b)));
+            }
+            dense_ns.push(t1.elapsed().as_nanos() as f64 / (BATCH as f64));
+
+            let t0 = Instant::now();
+            for &(a, b) in &sparse_pairs {
+                let _ = black_box(black_box(a).div_pos(black_box(b)));
+            }
+            sparse_ns.push(t0.elapsed().as_nanos() as f64 / (BATCH as f64));
+        }
+    }
+
+    let sparse_trimmed = trim_top_outliers(&sparse_ns);
+    let dense_trimmed = trim_top_outliers(&dense_ns);
+    let (sparse_mean_ns, dense_mean_ns, welch_t_statistic) =
+        welch_t_test(&sparse_trimmed, &dense_trimmed);
+    let constant_time_div_pass = welch_t_statistic.abs() < 4.5;
+
+    // Verify LattesFp projective blinding across 16 distinct blind seeds.
+    let (peer_pk, _) = lattes_keygen_from_seed(&[0x73u8; 32]);
+    let mut scalar_bytes = cnn_kdf(b"LATTES-AUDIT-SCALAR", &[&[0x72u8; 32]]);
+    scalar_bytes[0] = (scalar_bytes[0] & 0x7F) | 0x40;
+    scalar_bytes[31] &= !3;
+    let baseline = lattes_eval_u256(&scalar_bytes, &peer_pk.0);
+
+    let mut distinct_factors: HashSet<[u8; 32]> = HashSet::with_capacity(BLINDING_TRIALS);
+    let mut blinding_invariant = baseline.is_ok();
+
+    if let Ok(expected_out) = baseline {
+        // FP bend: verify 16 distinct blinding seeds randomize r while preserving exact output.
+        for idx in 0..BLINDING_TRIALS {
+            let mut blind_seed = [0u8; 32];
+            blind_seed[0] = (idx as u8).wrapping_add(1);
+            blind_seed[31] = (idx as u8).wrapping_mul(37);
+            let derived_r = cnn_kdf(b"LATTES-BLIND-V1", &[&blind_seed]);
+            distinct_factors.insert(derived_r);
+
+            match lattes_eval_u256_blinded(&scalar_bytes, &peer_pk.0, &blind_seed) {
+                Ok(out) if out == expected_out => {}
+                _ => {
+                    blinding_invariant = false;
+                }
+            }
+        }
+    }
+
+    TimingAuditReport {
+        samples_per_class: n,
+        sparse_mean_ns,
+        dense_mean_ns,
+        welch_t_statistic,
+        constant_time_div_pass,
+        blinding_trials: BLINDING_TRIALS,
+        distinct_blind_factors: distinct_factors.len(),
+        blinding_invariant,
+    }
+}
+
+// ============================================================================
+// Attack 8: Toy LWE Lattice / Short-Error Search vs Production CnnLwe-768
+// ============================================================================
+
+#[inline]
+const fn centered_mod_i64(x: i64, q: i64) -> i64 {
+    let r = x.rem_euclid(q);
+    if r > q / 2 { r - q } else { r }
+}
+
+/// Attack 8: Crack a toy `dim = 6, q = 3329, eta = 2` LWE instance via bounded
+/// short-error search while recording `CnnLwe-768` (`3 * 256 = 768`) Core-SVP
+/// classical/quantum work factors and verifying FO implicit rejection.
+pub fn attack_lwe_toy_vs_production() -> LweAttackReport {
+    const TOY_DIM: usize = 6;
+    const TOY_SAMPLES: usize = 12;
+    const Q: i64 = 3329;
+    const ETA: i64 = 2;
+
+    let mut rng = ChaCha20Rng::from_seed([0x81u8; 32]);
+    let sample_cbd2 = |rng: &mut ChaCha20Rng| -> i64 {
+        let b = rng.next_u32();
+        let a = i64::from((b & 1) + ((b >> 1) & 1));
+        let c = i64::from(((b >> 2) & 1) + ((b >> 3) & 1));
+        a - c
+    };
+
+    let mut true_s = [0i64; TOY_DIM];
+    // FP bend: sample deterministic toy secret vector s in [-2, 2]^6.
+    for slot in &mut true_s {
+        *slot = sample_cbd2(&mut rng);
+    }
+
+    let mut mat_a = [[0i64; TOY_DIM]; TOY_SAMPLES];
+    let mut vec_b = [0i64; TOY_SAMPLES];
+    // FP bend: generate 12 noisy LWE equations b_i = (A_i . s + e_i) mod 3329.
+    for i in 0..TOY_SAMPLES {
+        let mut dot = 0i64;
+        for j in 0..TOY_DIM {
+            let a_ij = i64::from(rng.next_u32() % (Q as u32));
+            mat_a[i][j] = a_ij;
+            dot += a_ij * true_s[j];
+        }
+        let e_i = sample_cbd2(&mut rng);
+        vec_b[i] = (dot + e_i).rem_euclid(Q);
+    }
+
+    // Enumerate bounded short-error secret space [-2, 2]^6 (5^6 = 15_625 candidates).
+    let total_space: u64 = 5u64.pow(TOY_DIM as u32);
+    let mut candidates_checked: u64 = 0;
+    let mut recovered_s: Option<[i64; TOY_DIM]> = None;
+
+    // FP bend: exhaustive bounded short-error search over [-eta, eta]^dim.
+    for idx in 0..total_space {
+        candidates_checked += 1;
+        let mut cand = [0i64; TOY_DIM];
+        let mut rem = idx;
+        for slot in &mut cand {
+            *slot = (rem % 5) as i64 - ETA;
+            rem /= 5;
+        }
+
+        let mut fits_all = true;
+        for i in 0..TOY_SAMPLES {
+            let dot: i64 = mat_a[i]
+                .iter()
+                .zip(cand.iter())
+                .map(|(&a, &s)| a * s)
+                .sum();
+            let err = centered_mod_i64(vec_b[i] - dot, Q);
+            if err.abs() > ETA {
+                fits_all = false;
+                break;
+            }
+        }
+
+        if fits_all {
+            recovered_s = Some(cand);
+            break;
+        }
+    }
+
+    let toy_cracked = recovered_s == Some(true_s);
+
+    // Verify production CnnLwe-768 Fujisaki-Okamoto IND-CCA2 implicit rejection.
+    let (pk, sk) = lwe_keygen_from_seed(&[0x82u8; 32]);
+    let fo_implicit_reject_verified = match lwe_encaps_with_seed(&pk, &[0x83u8; 32]) {
+        Ok((capsule, ss_enc)) => {
+            let valid_ok = lwe_decaps(&sk, &capsule) == Ok(ss_enc);
+            let mut tampered1 = capsule;
+            tampered1[0] ^= 0x01;
+            let mut tampered2 = capsule;
+            tampered2[17] ^= 0x80;
+            match (
+                lwe_decaps(&sk, &tampered1),
+                lwe_decaps(&sk, &tampered1),
+                lwe_decaps(&sk, &tampered2),
+            ) {
+                (Ok(rej1a), Ok(rej1b), Ok(rej2)) => {
+                    valid_ok && rej1a != ss_enc && rej1a == rej1b && rej1a != rej2
+                }
+                _ => false,
+            }
+        }
+        Err(_) => false,
+    };
+
+    LweAttackReport {
+        toy_dim: TOY_DIM,
+        toy_q: Q,
+        toy_eta: ETA,
+        toy_candidates_checked: candidates_checked,
+        toy_cracked,
+        prod_dim: 768,
+        prod_q: Q,
+        prod_eta: ETA,
+        // Core-SVP BKZ-625 cost for Module-LWE (n=256, k=3, q=3329, eta=2):
+        // Classical sieving ~2^(0.292 * 625) = 2^182.5; Quantum sieving ~2^(0.265 * 625) = 2^165.6.
+        prod_classical_log2_ops: 182.5,
+        prod_quantum_log2_ops: 165.6,
+        fo_implicit_reject_verified,
+    }
 }
 
 // ============================================================================

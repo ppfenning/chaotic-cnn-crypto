@@ -1,13 +1,16 @@
-//! Criterion benchmark suite comparing pure-chaos KEMs (`ChebyshevFp`, `LattesFp`, `HybridChaos`)
-//! and `CNN v2` AEAD (6-map & 2-map) against `RSA-2048/3072`, `ECC-P256/X25519`,
-//! `AES-256-GCM`, and `ChaCha20-Poly1305`.
+//! Criterion benchmark suite comparing pure-chaos KEMs (`ChebyshevFp`, `LattesFp`,
+//! `HybridChaos`, `CnnLwe`, `PqHybridChaos`), `CNN v2` AEAD (6-map & 2-map), and
+//! `cnn_kdf_memhard` (`1 MiB`, `16 MiB`, `64 MiB`) against `RSA-2048/3072`,
+//! `ECC-P256/X25519`, `AES-256-GCM`, and `ChaCha20-Poly1305`.
 
 #![forbid(unsafe_code)]
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce as AesNonce};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce as ChaChaNonce};
-use chaos_core::{DEFAULT_RECIPE, FAST_RECIPE, MapRegistry, seal_payload};
+use chaos_core::{
+    DEFAULT_RECIPE, FAST_RECIPE, MapRegistry, MemHardParams, cnn_kdf_memhard, seal_payload,
+};
 use chaos_kem::{KemMode, decaps, encaps_with_seed, keygen_from_seed};
 use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
 use p256::ecdh::EphemeralSecret as P256EphemeralSecret;
@@ -21,12 +24,14 @@ fn bench_asymmetric_kem(c: &mut Criterion) {
     let seed = [0x11u8; 64];
     let eph_seed = [0x22u8; 64];
 
-    // Pure-chaos KEMs: ChebyshevFp, LattesFp, HybridChaos
+    // Pure-chaos KEMs: ChebyshevFp, LattesFp, HybridChaos, CnnLwe, PqHybridChaos
     let mut chaos_group = c.benchmark_group("asymmetric/chaos_kem");
     for (name, mode) in [
         ("ChebyshevFp", KemMode::Chebyshev),
         ("LattesFp", KemMode::Lattes),
         ("HybridChaos", KemMode::HybridChaos),
+        ("CnnLwe", KemMode::CnnLwe),
+        ("PqHybridChaos", KemMode::PqHybridChaos),
     ] {
         let (pk, sk) = keygen_from_seed(mode, &seed);
         let Ok((capsule, _)) = encaps_with_seed(&pk, &eph_seed) else {
@@ -189,5 +194,38 @@ fn bench_symmetric_throughput(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_asymmetric_kem, bench_symmetric_throughput);
+fn bench_kdf_memhard(c: &mut Criterion) {
+    let passphrase = b"ergodic-benchmark-passphrase";
+    let salt = [0xD4u8; 32];
+
+    let mut group = c.benchmark_group("kdf/cnn_kdf_memhard");
+    group.sample_size(10);
+    for (label, m_cost_kib) in [
+        ("1MiB", 1_024u32),
+        ("16MiB", 16_384u32),
+        ("64MiB", 65_536u32),
+    ] {
+        let params = MemHardParams {
+            m_cost_kib,
+            t_cost: 2,
+        };
+        group.bench_function(label, |b| {
+            b.iter(|| {
+                black_box(cnn_kdf_memhard(
+                    black_box(passphrase),
+                    black_box(&salt),
+                    black_box(params),
+                ))
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_asymmetric_kem,
+    bench_symmetric_throughput,
+    bench_kdf_memhard
+);
 criterion_main!(benches);
