@@ -15,8 +15,8 @@ const Q_HALF_ROUND: u16 = 1665; // ceil(3329 / 2)
 const DECODE_LO: i32 = 833;
 const DECODE_HI: i32 = 2496;
 
-/// `floor(2^48 / 3329) = 84_552_414_494`.
-const BARRETT_MUL: i128 = 84_552_414_494;
+/// `floor(2^48 / 3329) = 84_552_411_147`.
+const BARRETT_MUL: i128 = 84_552_411_147;
 const BARRETT_SHIFT: u32 = 48;
 
 /// Byte length of a `CnnLwe-768` public key (`32`-byte `rho` + `3 * 384`-byte `t`).
@@ -400,7 +400,7 @@ fn pke_encrypt(
 
     // v = t^T * r + e2 + encode(msg)
     let mu = Zeroizing::new(encode_message_poly(msg));
-    let tr = poly_vec_dot(&t, &r);
+    let tr = Zeroizing::new(poly_vec_dot(&t, &r));
     let v = poly_add(&poly_add(&tr, &e2), &mu);
 
     let mut capsule = [0u8; LWE_CAPSULE_LEN];
@@ -414,7 +414,7 @@ fn pke_decrypt(s_bytes: &[u8; LWE_POLY_VEC_LEN], capsule: &[u8; LWE_CAPSULE_LEN]
     let u = decode_poly_vec_12_reduced(&capsule[..LWE_POLY_VEC_LEN]);
     let v = decode_poly_12_reduced(&capsule[LWE_POLY_VEC_LEN..]);
 
-    let su = poly_vec_dot(&s, &u);
+    let su = Zeroizing::new(poly_vec_dot(&s, &u));
     let w = Zeroizing::new(poly_sub(&v, &su));
     decode_message_poly(&w)
 }
@@ -501,4 +501,57 @@ pub fn lwe_decaps(
         out[i] = u8::conditional_select(&k_reject[i], &k_bar_prime[i], ct_matches);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BARRETT_MUL, BARRETT_SHIFT, Q_I64, ct_barrett_reduce_q};
+
+    #[test]
+    fn barrett_mul_and_reduction_match_exact_euclid_across_bounds() {
+        let exact_mul = (1i128 << BARRETT_SHIFT).div_euclid(i128::from(Q_I64));
+        assert_eq!(BARRETT_MUL, exact_mul);
+
+        let bound = 1i64 << 35;
+        let samples = [
+            -bound,
+            -bound + 1,
+            -bound + 3328,
+            -bound + 3329,
+            -10_000_000_000,
+            -2_835_349_504,
+            -3330,
+            -3329,
+            -3328,
+            -1,
+            0,
+            1,
+            3328,
+            3329,
+            3330,
+            6658,
+            2_835_349_504,
+            10_000_000_000,
+            bound - 3329,
+            bound - 1,
+            bound,
+        ];
+        for &x in &samples {
+            let expected = x.rem_euclid(Q_I64) as u16;
+            assert_eq!(
+                ct_barrett_reduce_q(x),
+                expected,
+                "Barrett reduction mismatch at x = {x}"
+            );
+        }
+
+        // Dense check around multiples of q near +/- 2^35
+        let q_mult = bound.div_euclid(Q_I64) * Q_I64;
+        for delta in -16i64..=16i64 {
+            for base in [-q_mult, -Q_I64, 0, Q_I64, q_mult] {
+                let x = base + delta;
+                assert_eq!(ct_barrett_reduce_q(x), x.rem_euclid(Q_I64) as u16);
+            }
+        }
+    }
 }
