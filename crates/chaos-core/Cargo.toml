@@ -1,0 +1,9 @@
+[package]
+name = "chaos-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zeroize = { version = "1.8", features = ["derive"] }
+subtle = "2.6"
