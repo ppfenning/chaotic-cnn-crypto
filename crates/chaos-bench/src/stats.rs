@@ -173,9 +173,12 @@ pub fn strict_avalanche_ratio(trials: usize) -> f64 {
 
 /// Run the 7-test NIST SP 800-22 statistical randomness battery on `bytes`.
 pub fn run_nist_battery(bytes: &[u8]) -> NistReport {
+    // NIST SP 800-22 §2.2 recommends M >= 20, M > 0.01 * n, and N = floor(n / M) < 100.
+    // Sizing in whole bytes with a 16-byte (128-bit) floor satisfies all three constraints.
+    let block_bits = 16usize.max(bytes.len().div_ceil(99)) * 8;
     NistReport {
         monobit_p: nist_monobit(bytes),
-        block_freq_p: nist_block_frequency(bytes, 128),
+        block_freq_p: nist_block_frequency(bytes, block_bits),
         runs_p: nist_runs(bytes),
         longest_run_p: nist_longest_run_of_ones(bytes),
         cusum_p: nist_cusum_forward(bytes),
@@ -576,7 +579,7 @@ fn igamc(a: f64, x: f64) -> f64 {
     }
 
     let gln = ln_gamma(a);
-    let max_iter = 500usize;
+    let max_iter = 500usize.max((20.0 * a.sqrt()) as usize);
     let eps = 1e-14_f64;
     let fpmin = 1e-300_f64;
 
@@ -625,5 +628,29 @@ fn igamc(a: f64, x: f64) -> f64 {
             }
         }
         ((-x + a * x.ln() - gln).exp() * h).clamp(0.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::igamc;
+
+    #[test]
+    fn igamc_converges_for_large_a_on_both_branches() {
+        let a = 32_768.0_f64;
+        // Series branch (x < a + 1.0) near x = a: Q(a, a) ≈ 0.5 for large a.
+        let q_series = igamc(a, a);
+        assert!(
+            (q_series - 0.5).abs() < 0.005,
+            "expected igamc({a}, {a}) ≈ 0.5, got {q_series}"
+        );
+
+        // Continued-fraction branch (x >= a + 1.0) just above a + 1.
+        let q_cf = igamc(a, a + 2.0);
+        assert!(
+            (q_cf - 0.5).abs() < 0.01,
+            "expected igamc({a}, {}) ≈ 0.5, got {q_cf}",
+            a + 2.0
+        );
     }
 }
