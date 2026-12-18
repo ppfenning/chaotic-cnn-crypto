@@ -1,5 +1,5 @@
 use chaos_core::cnn_kdf;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::chebyshev::{
     CHEB_ELEM_LEN, ChebPublicKey, ChebSecretKey, cheb_decaps, cheb_encaps_with_seed,
@@ -58,9 +58,8 @@ pub enum SecretKey {
 
 /// Deterministically generate a `(PublicKey, SecretKey)` pair for `mode` from a 64-byte seed.
 pub fn keygen_from_seed(mode: KemMode, seed: &[u8; 64]) -> (PublicKey, SecretKey) {
-    // FP bend: localized seed halves zeroized immediately after deriving rail keypairs.
-    let (mut seed_a, mut seed_b) = split_seed64(seed);
-    let pair = match mode {
+    let (seed_a, seed_b) = split_seed64(seed);
+    match mode {
         KemMode::Chebyshev => {
             let (pk, sk) = cheb_keygen_from_seed(&seed_a);
             (PublicKey::Chebyshev(pk.clone()), SecretKey::Chebyshev { sk, pk })
@@ -85,10 +84,7 @@ pub fn keygen_from_seed(mode: KemMode, seed: &[u8; 64]) -> (PublicKey, SecretKey
                 },
             )
         }
-    };
-    seed_a.zeroize();
-    seed_b.zeroize();
-    pair
+    }
 }
 
 /// Encapsulate a 32-byte shared secret to `pk` using a 64-byte ephemeral seed.
@@ -96,9 +92,8 @@ pub fn encaps_with_seed(
     pk: &PublicKey,
     eph_seed: &[u8; 64],
 ) -> Result<(Vec<u8>, [u8; 32]), KemError> {
-    // FP bend: localized ephemeral seed halves zeroized before return.
-    let (mut seed_a, mut seed_b) = split_seed64(eph_seed);
-    let result = match pk {
+    let (seed_a, seed_b) = split_seed64(eph_seed);
+    match pk {
         PublicKey::Chebyshev(cheb_pk) => {
             let (ct, ss) = cheb_encaps_with_seed(cheb_pk, &seed_a)?;
             Ok((ct.to_vec(), ss))
@@ -108,25 +103,28 @@ pub fn encaps_with_seed(
             Ok((ct.to_vec(), ss))
         }
         PublicKey::Hybrid { cheb, lattes } => {
-            // FP bend: localized component shared secrets zeroized immediately after KDF binding.
-            let (ct_cheb, mut ss_cheb) = cheb_encaps_with_seed(cheb, &seed_a)?;
-            let (ct_lattes, mut ss_lattes) = lattes_encaps_with_seed(lattes, &seed_b)?;
+            let (ct_cheb, ss_cheb_raw) = cheb_encaps_with_seed(cheb, &seed_a)?;
+            let ss_cheb = Zeroizing::new(ss_cheb_raw);
+            let (ct_lattes, ss_lattes_raw) = lattes_encaps_with_seed(lattes, &seed_b)?;
+            let ss_lattes = Zeroizing::new(ss_lattes_raw);
             let combined_ss = cnn_kdf(
                 HYBRID_KDF_CTX,
-                &[&cheb.0, &lattes.0, &ct_cheb, &ct_lattes, &ss_cheb, &ss_lattes],
+                &[
+                    &cheb.0,
+                    &lattes.0,
+                    &ct_cheb,
+                    &ct_lattes,
+                    &*ss_cheb,
+                    &*ss_lattes,
+                ],
             );
-            ss_cheb.zeroize();
-            ss_lattes.zeroize();
 
             let mut capsule = Vec::with_capacity(CHEB_ELEM_LEN + LATTES_ELEM_LEN);
             capsule.extend_from_slice(&ct_cheb);
             capsule.extend_from_slice(&ct_lattes);
             Ok((capsule, combined_ss))
         }
-    };
-    seed_a.zeroize();
-    seed_b.zeroize();
-    result
+    }
 }
 
 /// Decapsulate a 32-byte shared secret from `capsule` using `sk`.
@@ -161,9 +159,8 @@ pub fn decaps(sk: &SecretKey, capsule: &[u8]) -> Result<[u8; 32], KemError> {
                 .try_into()
                 .map_err(|_| KemError::InvalidCapsuleLength)?;
 
-            // FP bend: localized component shared secrets zeroized immediately after KDF binding.
-            let mut ss_cheb = cheb_decaps(cheb_sk, cheb_pk, ct_cheb)?;
-            let mut ss_lattes = lattes_decaps(lattes_sk, lattes_pk, ct_lattes)?;
+            let ss_cheb = Zeroizing::new(cheb_decaps(cheb_sk, cheb_pk, ct_cheb)?);
+            let ss_lattes = Zeroizing::new(lattes_decaps(lattes_sk, lattes_pk, ct_lattes)?);
             let combined_ss = cnn_kdf(
                 HYBRID_KDF_CTX,
                 &[
@@ -171,20 +168,18 @@ pub fn decaps(sk: &SecretKey, capsule: &[u8]) -> Result<[u8; 32], KemError> {
                     &lattes_pk.0,
                     ct_cheb,
                     ct_lattes,
-                    &ss_cheb,
-                    &ss_lattes,
+                    &*ss_cheb,
+                    &*ss_lattes,
                 ],
             );
-            ss_cheb.zeroize();
-            ss_lattes.zeroize();
             Ok(combined_ss)
         }
     }
 }
 
-fn split_seed64(seed: &[u8; 64]) -> ([u8; 32], [u8; 32]) {
+fn split_seed64(seed: &[u8; 64]) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
     let (left, right) = seed.split_at(32);
     let a: [u8; 32] = left.try_into().unwrap_or([0u8; 32]);
     let b: [u8; 32] = right.try_into().unwrap_or([0u8; 32]);
-    (a, b)
+    (Zeroizing::new(a), Zeroizing::new(b))
 }
