@@ -14,7 +14,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
 #[command(
-    name = "ccnn",
+    name = "ergodic",
     version,
     about = "Pure-chaos Chaotic Neural Network (CNN) authenticated file encryption"
 )]

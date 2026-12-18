@@ -2,7 +2,7 @@ use chaos_core::cnn_kdf;
 use crypto_bigint::modular::runtime_mod::{DynResidue, DynResidueParams};
 use crypto_bigint::{Encoding, Limb, U3072};
 use subtle::{Choice, ConditionallySelectable};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::KemError;
 
@@ -60,19 +60,15 @@ impl ChebSecretKey {
     }
 }
 
-/// Validate that `bytes` encodes a canonical non-trivial, non-twist element of `F_p`:
-/// `2 <= y <= p - 2` and Euler's criterion `(y^2 - 1)^q mod p == 1`.
+/// Validate that `bytes` encodes a canonical prime-order-`q` subgroup element of `F_p`:
+/// `2 <= y <= p - 2` and `T_q(y) == 1 mod p` (ruling out both the `p + 1` quadratic twist
+/// and the `p - x` order-`2q` coset).
 pub fn cheb_validate_element(bytes: &[u8; CHEB_ELEM_LEN]) -> Result<(), KemError> {
     let y = U3072::from_be_bytes(*bytes);
     if y < TWO || y > P_MINUS_2 {
         return Err(KemError::InvalidPublicElement);
     }
-    let params = DynResidueParams::new(&P_MODULUS);
-    let y_mont = FieldElem::new(&y, params);
-    let one = FieldElem::one(params);
-    let disc = y_mont.square() - one;
-    let legendre = disc.pow(&Q_PRIME);
-    if legendre.retrieve() != U3072::ONE {
+    if cheb_ladder_3072(&Q_PRIME, &y) != U3072::ONE {
         return Err(KemError::InvalidPublicElement);
     }
     Ok(())
@@ -96,10 +92,11 @@ pub fn cheb_encaps_with_seed(
     let eph_scalar = expand_scalar(eph_seed);
     let capsule_bytes = cheb_ladder_3072(&eph_scalar, &GENERATOR_X).to_be_bytes();
     let pk_val = U3072::from_be_bytes(pk.0);
-    // FP bend: localized mutable byte buffer so raw shared secret is explicitly zeroized before return.
-    let mut raw_ss_bytes = cheb_ladder_3072(&eph_scalar, &pk_val).to_be_bytes();
-    let shared_secret = cnn_kdf(SHARED_SECRET_KDF_CTX, &[&pk.0, &capsule_bytes, &raw_ss_bytes]);
-    raw_ss_bytes.zeroize();
+    let raw_ss_bytes = Zeroizing::new(cheb_ladder_3072(&eph_scalar, &pk_val).to_be_bytes());
+    let shared_secret = cnn_kdf(
+        SHARED_SECRET_KDF_CTX,
+        &[&pk.0, &capsule_bytes, &*raw_ss_bytes],
+    );
     Ok((capsule_bytes, shared_secret))
 }
 
@@ -110,12 +107,10 @@ pub fn cheb_decaps(
     capsule: &[u8; CHEB_ELEM_LEN],
 ) -> Result<[u8; 32], KemError> {
     cheb_validate_element(capsule)?;
-    let sk_val = U3072::from_be_bytes(sk.0);
+    let sk_val = Zeroizing::new(U3072::from_be_bytes(sk.0));
     let cap_val = U3072::from_be_bytes(*capsule);
-    // FP bend: localized mutable byte buffer so raw shared secret is explicitly zeroized before return.
-    let mut raw_ss_bytes = cheb_ladder_3072(&sk_val, &cap_val).to_be_bytes();
-    let shared_secret = cnn_kdf(SHARED_SECRET_KDF_CTX, &[&pk.0, capsule, &raw_ss_bytes]);
-    raw_ss_bytes.zeroize();
+    let raw_ss_bytes = Zeroizing::new(cheb_ladder_3072(&sk_val, &cap_val).to_be_bytes());
+    let shared_secret = cnn_kdf(SHARED_SECRET_KDF_CTX, &[&pk.0, capsule, &*raw_ss_bytes]);
     Ok(shared_secret)
 }
 
@@ -144,9 +139,9 @@ pub fn cheb_eval_u128(n: u128, x: u128, p: u128) -> u128 {
 }
 
 /// Expand a 32-byte seed into a 3072-bit scalar in `[2, q - 2]` using deterministic `cnn_kdf` blocks.
-fn expand_scalar(seed: &[u8; 32]) -> U3072 {
-    // FP bend: localized 384-byte assembly buffer filled deterministically from 12 KDF blocks, then zeroized.
-    let mut buf = [0u8; CHEB_ELEM_LEN];
+fn expand_scalar(seed: &[u8; 32]) -> Zeroizing<U3072> {
+    // FP bend: localized 384-byte assembly buffer filled deterministically from 12 KDF blocks, zeroized on drop.
+    let mut buf = Zeroizing::new([0u8; CHEB_ELEM_LEN]);
     for (idx, chunk) in buf.as_chunks_mut::<32>().0.iter_mut().enumerate() {
         let counter = (idx as u32).to_le_bytes();
         *chunk = cnn_kdf(SCALAR_KDF_CTX, &[seed, &counter]);
@@ -155,13 +150,13 @@ fn expand_scalar(seed: &[u8; 32]) -> U3072 {
     if let Some(first) = buf.first_mut() {
         *first &= 0x7F;
     }
-    let raw = U3072::from_be_bytes(buf);
-    buf.zeroize();
+    let raw = Zeroizing::new(U3072::from_be_bytes(*buf));
 
     let (diff, borrow) = raw.sbb(&Q_MINUS_3, Limb::ZERO);
+    let diff = Zeroizing::new(diff);
     let is_lt = Choice::from((borrow.0 & 1) as u8);
-    let reduced = U3072::conditional_select(&diff, &raw, is_lt);
-    reduced.wrapping_add(&TWO)
+    let reduced = Zeroizing::new(U3072::conditional_select(&diff, &raw, is_lt));
+    Zeroizing::new(reduced.wrapping_add(&TWO))
 }
 
 /// Constant-structure 3072-iteration Montgomery Chebyshev ladder computing `T_n(y) mod p`.

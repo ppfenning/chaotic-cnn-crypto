@@ -2,7 +2,7 @@ use chaos_core::cnn_kdf;
 use crypto_bigint::modular::runtime_mod::{DynResidue, DynResidueParams};
 use crypto_bigint::{Encoding, Limb, U256};
 use subtle::{Choice, ConditionallySelectable};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::KemError;
 
@@ -62,7 +62,7 @@ pub fn lattes_eval_u256(
         return Err(KemError::InvalidPublicElement);
     }
 
-    let scalar_val = U256::from_be_bytes(*scalar);
+    let scalar_val = Zeroizing::new(U256::from_be_bytes(*scalar));
     let params = DynResidueParams::new(&P2_MODULUS);
     let x1 = FieldElem::new(&x_val, params);
     let a24 = FieldElem::new(&A24, params);
@@ -181,11 +181,9 @@ pub fn lattes_encaps_with_seed(
     eph_seed: &[u8; 32],
 ) -> Result<([u8; LATTES_ELEM_LEN], [u8; 32]), KemError> {
     let eph_sk = LattesSecretKey(derive_clamped_scalar(eph_seed));
-    // FP bend: localized mutable byte buffer so raw shared secret is explicitly zeroized before return.
-    let mut raw_ss = lattes_eval_u256(&eph_sk.0, &pk.0)?;
+    let raw_ss = Zeroizing::new(lattes_eval_u256(&eph_sk.0, &pk.0)?);
     let capsule = lattes_eval_u256(&eph_sk.0, &GENERATOR_X_BYTES)?;
-    let shared_secret = cnn_kdf(LATTES_SS_KDF_CTX, &[&pk.0, &capsule, &raw_ss]);
-    raw_ss.zeroize();
+    let shared_secret = cnn_kdf(LATTES_SS_KDF_CTX, &[&pk.0, &capsule, &*raw_ss]);
     Ok((capsule, shared_secret))
 }
 
@@ -195,10 +193,8 @@ pub fn lattes_decaps(
     pk: &LattesPublicKey,
     capsule: &[u8; LATTES_ELEM_LEN],
 ) -> Result<[u8; 32], KemError> {
-    // FP bend: localized mutable byte buffer so raw shared secret is explicitly zeroized before return.
-    let mut raw_ss = lattes_eval_u256(&sk.0, capsule)?;
-    let shared_secret = cnn_kdf(LATTES_SS_KDF_CTX, &[&pk.0, capsule, &raw_ss]);
-    raw_ss.zeroize();
+    let raw_ss = Zeroizing::new(lattes_eval_u256(&sk.0, capsule)?);
+    let shared_secret = cnn_kdf(LATTES_SS_KDF_CTX, &[&pk.0, capsule, &*raw_ss]);
     Ok(shared_secret)
 }
 

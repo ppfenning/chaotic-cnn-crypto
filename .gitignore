@@ -1,6 +1,9 @@
 target/
 .worktrees/
 .superpowers/
-Cargo.lock
+.mcp.json
+.claude/
 **/*.rs.bk
 .DS_Store
+
+docs/superpowers/

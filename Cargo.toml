@@ -1,8 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/chaos-core", "crates/chaos-kem", "crates/chaos-cli"]
+members = ["crates/chaos-core", "crates/chaos-kem", "crates/chaos-cli", "crates/chaos-bench"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+rust-version = "1.88"

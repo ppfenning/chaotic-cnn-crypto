@@ -3,10 +3,11 @@ name = "chaos-kem"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 chaos-core = { path = "../chaos-core" }
-crypto-bigint = "0.5"
+crypto-bigint = { version = "0.5", features = ["zeroize"] }
 zeroize = { version = "1.8", features = ["derive"] }
 subtle = "2.6"
 base64 = "0.22"

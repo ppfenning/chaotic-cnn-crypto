@@ -2,7 +2,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chaos_core::cnn_kdf;
 use subtle::ConstantTimeEq;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::chebyshev::{CHEB_ELEM_LEN, ChebPublicKey, ChebSecretKey};
 use crate::error::KemError;
@@ -223,7 +223,7 @@ fn encode_pem(label: &str, tag: u8, payload: &[u8]) -> String {
     let (chk, _) = chk_full.split_at(CHECKSUM_LEN);
     frame.extend_from_slice(chk);
 
-    let b64 = BASE64.encode(&frame);
+    let b64 = Zeroizing::new(BASE64.encode(&frame));
     frame.zeroize();
 
     let mut out = String::with_capacity(b64.len() + label.len() * 2 + 48);
@@ -254,10 +254,12 @@ fn decode_pem(pem: &str, expected_label: &str) -> Result<(u8, Vec<u8>), KemError
         .strip_suffix(&end_marker)
         .ok_or(KemError::InvalidKeyFormat)?;
 
-    let compact: String = b64_region
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace())
-        .collect();
+    let compact = Zeroizing::new(
+        b64_region
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect::<String>(),
+    );
 
     // FP bend: localized decoded frame buffer zeroized before return.
     let mut decoded = BASE64

@@ -1,0 +1,6 @@
+bit_size,chebyshev_ops,chebyshev_ms,chebyshev_solved,lattes_ops,lattes_ms,lattes_solved,ecc_ops,ecc_ms,ecc_solved,rsa_ops,rsa_ms,rsa_solved
+20,973,0.0399,true,932,0.1440,true,824,0.1259,true,51,0.0028,true
+24,2976,0.0552,true,3724,0.5890,true,3332,0.5391,true,119,0.0039,true
+28,15570,0.2703,true,14249,2.4519,true,17486,3.0801,true,215,0.0059,true
+32,47626,1.1936,true,59582,11.3901,true,69945,13.8025,true,343,0.0081,true
+36,190505,4.2374,true,215016,44.6361,true,279779,60.1736,true,497,0.0108,true

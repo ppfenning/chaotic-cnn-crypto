@@ -54,7 +54,7 @@ fn pure_wire_roundtrip_all_four_modes_and_custom_recipe() {
         &recipe,
         &registry,
         nonce,
-        eph_seed,
+        &eph_seed,
         payload,
     )
     .expect("symmetric encrypt");
@@ -86,7 +86,7 @@ fn pure_wire_roundtrip_all_four_modes_and_custom_recipe() {
             &recipe,
             &registry,
             nonce,
-            eph_seed,
+            &eph_seed,
             payload,
         )
         .expect("asymmetric encrypt");
@@ -123,7 +123,7 @@ fn pure_wire_mode_mismatch_returns_typed_error() {
         &recipe,
         &registry,
         nonce,
-        eph_seed,
+        &eph_seed,
         b"mode mismatch test",
     )
     .expect("hybrid encrypt");
@@ -146,7 +146,7 @@ fn pure_wire_mode_mismatch_returns_typed_error() {
         &recipe,
         &registry,
         nonce,
-        eph_seed,
+        &eph_seed,
         b"symmetric payload",
     )
     .expect("symmetric encrypt");
@@ -159,7 +159,7 @@ fn pure_wire_mode_mismatch_returns_typed_error() {
 #[test]
 fn cli_keygen_encrypt_inspect_decrypt_150kib_and_pipes() {
     let dir = TempDir::new("e2e");
-    let bin = env!("CARGO_BIN_EXE_ccnn");
+    let bin = env!("CARGO_BIN_EXE_ergodic");
     let id_base = dir.path.join("id");
     let key_path = dir.path.join("id.key");
     let pub_path = dir.path.join("id.pub");
@@ -169,7 +169,7 @@ fn cli_keygen_encrypt_inspect_decrypt_150kib_and_pipes() {
         .args(["keygen", "--kem", "hybrid-chaos", "-o"])
         .arg(&id_base)
         .status()
-        .expect("run ccnn keygen");
+        .expect("run ergodic keygen");
     assert!(status.success(), "keygen failed");
     assert!(key_path.exists(), "id.key missing");
     assert!(pub_path.exists(), "id.pub missing");
@@ -186,7 +186,7 @@ fn cli_keygen_encrypt_inspect_decrypt_150kib_and_pipes() {
         .map(|i| ((i.wrapping_mul(31) ^ (i >> 5)) & 0xFF) as u8)
         .collect();
     let in_path = dir.path.join("plain.bin");
-    let ct_path = dir.path.join("cipher.ccnn");
+    let ct_path = dir.path.join("cipher.erg");
     let out_path = dir.path.join("recovered.bin");
     fs::write(&in_path, &payload).expect("write input");
 
@@ -199,7 +199,7 @@ fn cli_keygen_encrypt_inspect_decrypt_150kib_and_pipes() {
         .arg("-o")
         .arg(&ct_path)
         .status()
-        .expect("run ccnn encrypt");
+        .expect("run ergodic encrypt");
     assert!(status.success(), "encrypt failed");
 
     // 4. Inspect
@@ -207,7 +207,7 @@ fn cli_keygen_encrypt_inspect_decrypt_150kib_and_pipes() {
         .args(["inspect", "-i"])
         .arg(&ct_path)
         .output()
-        .expect("run ccnn inspect");
+        .expect("run ergodic inspect");
     assert!(inspect_out.status.success(), "inspect failed");
     let inspect_text = String::from_utf8(inspect_out.stdout).expect("utf8 inspect output");
     assert!(inspect_text.contains("hybrid-chaos"));
@@ -222,7 +222,7 @@ fn cli_keygen_encrypt_inspect_decrypt_150kib_and_pipes() {
         .arg("-o")
         .arg(&out_path)
         .status()
-        .expect("run ccnn decrypt");
+        .expect("run ergodic decrypt");
     assert!(status.success(), "decrypt failed");
     assert_eq!(fs::read(&out_path).expect("read decrypted"), payload);
 
@@ -266,7 +266,7 @@ fn cli_keygen_encrypt_inspect_decrypt_150kib_and_pipes() {
 #[test]
 fn cli_rejects_tamper_truncation_trailing_and_mode_mismatch_without_creating_output() {
     let dir = TempDir::new("neg");
-    let bin = env!("CARGO_BIN_EXE_ccnn");
+    let bin = env!("CARGO_BIN_EXE_ergodic");
 
     let hybrid_base = dir.path.join("hybrid");
     let cheb_base = dir.path.join("cheb");
@@ -300,7 +300,7 @@ fn cli_rejects_tamper_truncation_trailing_and_mode_mismatch_without_creating_out
     // Multi-chunk plaintext (150 KiB -> 3 chunks)
     let payload = vec![0x5Au8; 150 * 1024];
     let in_path = dir.path.join("in.bin");
-    let ct_path = dir.path.join("valid.ccnn");
+    let ct_path = dir.path.join("valid.erg");
     fs::write(&in_path, &payload).expect("write input");
 
     assert!(
@@ -323,7 +323,7 @@ fn cli_rejects_tamper_truncation_trailing_and_mode_mismatch_without_creating_out
     let mut tampered = valid_ct.clone();
     let mid = hdr_len + 100;
     tampered[mid] ^= 0x01;
-    let tampered_path = dir.path.join("tampered.ccnn");
+    let tampered_path = dir.path.join("tampered.erg");
     let tampered_out = dir.path.join("tampered.out");
     fs::write(&tampered_path, &tampered).expect("write tampered");
     let status = Command::new(bin)
@@ -344,7 +344,7 @@ fn cli_rejects_tamper_truncation_trailing_and_mode_mismatch_without_creating_out
     // 2. Truncated multi-chunk file (cut right after chunk 0's valid non-final frame)
     let first_chunk_end = hdr_len + 5 + CHUNK_SIZE + TAG_LEN;
     let truncated = &valid_ct[..first_chunk_end];
-    let trunc_path = dir.path.join("truncated.ccnn");
+    let trunc_path = dir.path.join("truncated.erg");
     let trunc_out = dir.path.join("truncated.out");
     fs::write(&trunc_path, truncated).expect("write truncated");
     let status = Command::new(bin)
@@ -365,7 +365,7 @@ fn cli_rejects_tamper_truncation_trailing_and_mode_mismatch_without_creating_out
     // 3. Trailing byte appended after valid final chunk
     let mut trailing = valid_ct.clone();
     trailing.push(0x00);
-    let trailing_path = dir.path.join("trailing.ccnn");
+    let trailing_path = dir.path.join("trailing.erg");
     let trailing_out = dir.path.join("trailing.out");
     fs::write(&trailing_path, &trailing).expect("write trailing");
     let status = Command::new(bin)
