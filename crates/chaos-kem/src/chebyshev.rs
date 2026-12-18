@@ -47,8 +47,18 @@ const SHARED_SECRET_KDF_CTX: &[u8] = b"CHEB-3072-SS";
 pub struct ChebPublicKey(pub [u8; CHEB_ELEM_LEN]);
 
 /// 3072-bit `ChebyshevFp` secret scalar in `[2, q - 2]`, zeroized on drop.
-#[derive(Clone, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct ChebSecretKey([u8; CHEB_ELEM_LEN]);
+
+impl ChebSecretKey {
+    pub(crate) fn as_bytes(&self) -> &[u8; CHEB_ELEM_LEN] {
+        &self.0
+    }
+
+    pub(crate) fn from_bytes(bytes: [u8; CHEB_ELEM_LEN]) -> Self {
+        Self(bytes)
+    }
+}
 
 /// Validate that `bytes` encodes a canonical non-trivial, non-twist element of `F_p`:
 /// `2 <= y <= p - 2` and Euler's criterion `(y^2 - 1)^q mod p == 1`.
