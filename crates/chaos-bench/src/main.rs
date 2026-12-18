@@ -206,22 +206,40 @@ fn measure_asymmetric() -> Result<Vec<AsymmetricRow>, Box<dyn std::error::Error>
         });
     }
 
-    // ECC-P256
+    // ECC-P256: measure keygen (random + public_key), decaps (diffie_hellman), and encaps (random + public_key + diffie_hellman).
     let ecc_iters = 20u32;
     let mut rng_p = ChaCha20Rng::from_seed([0x33u8; 32]);
     let peer_sk = P256EphemeralSecret::random(&mut rng_p);
     let peer_pk = peer_sk.public_key();
-    let t_p256 = Instant::now();
-    for _ in 0..ecc_iters {
-        let sk = P256EphemeralSecret::random(&mut rng_p);
-        let _ = sk.diffie_hellman(&peer_pk);
+
+    let t_p256_kg = Instant::now();
+    let mut last_p256_sk = P256EphemeralSecret::random(&mut rng_p);
+    let _ = last_p256_sk.public_key();
+    for _ in 1..ecc_iters {
+        last_p256_sk = P256EphemeralSecret::random(&mut rng_p);
+        let _ = last_p256_sk.public_key();
     }
-    let p256_ms = t_p256.elapsed().as_secs_f64() * 1000.0 / f64::from(ecc_iters);
+    let p256_kg_ms = t_p256_kg.elapsed().as_secs_f64() * 1000.0 / f64::from(ecc_iters);
+
+    let t_p256_enc = Instant::now();
+    for _ in 0..ecc_iters {
+        let eph_sk = P256EphemeralSecret::random(&mut rng_p);
+        let _ = eph_sk.public_key();
+        let _ = eph_sk.diffie_hellman(&peer_pk);
+    }
+    let p256_enc_ms = t_p256_enc.elapsed().as_secs_f64() * 1000.0 / f64::from(ecc_iters);
+
+    let t_p256_dec = Instant::now();
+    for _ in 0..ecc_iters {
+        let _ = last_p256_sk.diffie_hellman(&peer_pk);
+    }
+    let p256_dec_ms = t_p256_dec.elapsed().as_secs_f64() * 1000.0 / f64::from(ecc_iters);
+
     rows.push(AsymmetricRow {
         algorithm: "ECC-P256".to_string(),
-        keygen_ms: p256_ms * 0.5,
-        encaps_ms: p256_ms,
-        decaps_ms: p256_ms * 0.5,
+        keygen_ms: p256_kg_ms,
+        encaps_ms: p256_enc_ms,
+        decaps_ms: p256_dec_ms,
         public_key_bytes: 33,
         capsule_bytes: 33,
     });

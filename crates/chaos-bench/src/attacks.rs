@@ -470,10 +470,14 @@ fn find_cheb_generator(p: u128, q: u128) -> (u128, u128) {
 type CurvePoint = Option<(u128, u128)>;
 
 fn solve_scaled_lattes(p: u128) -> (u64, f64, bool) {
+    let secret = ((p * 7) / 20).max(3);
+    solve_scaled_lattes_with_secret(p, secret)
+}
+
+fn solve_scaled_lattes_with_secret(p: u128, secret: u128) -> (u64, f64, bool) {
     let a24 = (15_343u128 % (p - 3)).max(2);
     let a_coeff = (4 * a24 + p - 2) % p;
 
-    let secret = ((p * 7) / 20).max(3);
     let (g, target_x, y_q) = find_lattes_instance(p, a24, a_coeff, secret);
 
     let start = Instant::now();
@@ -499,16 +503,25 @@ fn solve_scaled_lattes(p: u128) -> (u64, f64, bool) {
 
     // FP bend: BSGS giant-step loop on the Montgomery curve underlying Lattès.
     for i in 0..=m {
-        if let Some((gx, _)) = gamma
-            && let Some(&j) = table.get(&gx)
-        {
-            let c1 = i * m + j;
-            let c2 = (i * m).abs_diff(j);
-            if lattes_eval_u128(c1, g.0, p, a24) == Some(target_x)
-                || lattes_eval_u128(c2, g.0, p, a24) == Some(target_x)
-            {
-                solved = true;
-                break;
+        match gamma {
+            None => {
+                let cand = i * m;
+                if cand > 0 && lattes_eval_u128(cand, g.0, p, a24) == Some(target_x) {
+                    solved = true;
+                    break;
+                }
+            }
+            Some((gx, _)) => {
+                if let Some(&j) = table.get(&gx) {
+                    let c1 = i * m + j;
+                    let c2 = (i * m).abs_diff(j);
+                    if lattes_eval_u128(c1, g.0, p, a24) == Some(target_x)
+                        || lattes_eval_u128(c2, g.0, p, a24) == Some(target_x)
+                    {
+                        solved = true;
+                        break;
+                    }
+                }
             }
         }
         gamma = mont_add(gamma, step, a_coeff, p);
@@ -592,10 +605,14 @@ fn mont_mul(mut k: u128, mut base: CurvePoint, a_coeff: u128, p: u128) -> CurveP
 }
 
 fn solve_scaled_ecc(p: u128) -> (u64, f64, bool) {
+    let secret = ((p * 7) / 20).max(3);
+    solve_scaled_ecc_with_secret(p, secret)
+}
+
+fn solve_scaled_ecc_with_secret(p: u128, secret: u128) -> (u64, f64, bool) {
     // Short Weierstrass curve y^2 = x^3 + a*x + b (mod p) with a = p - 3 (NIST P-256 form).
     let a = p - 3;
     let g = find_sw_generator(p, a);
-    let secret = ((p * 7) / 20).max(3);
     let target_q = sw_mul(secret, Some(g), a, p);
 
     let start = Instant::now();
@@ -621,13 +638,22 @@ fn solve_scaled_ecc(p: u128) -> (u64, f64, bool) {
 
     // FP bend: BSGS giant-step loop on short-Weierstrass curve.
     for i in 0..=m {
-        if let Some(pt) = gamma
-            && let Some(&j) = table.get(&pt)
-        {
-            let cand = i * m + j;
-            if sw_mul(cand, Some(g), a, p) == target_q {
-                solved = true;
-                break;
+        match gamma {
+            None => {
+                let cand = i * m;
+                if cand > 0 && sw_mul(cand, Some(g), a, p) == target_q {
+                    solved = true;
+                    break;
+                }
+            }
+            Some(pt) => {
+                if let Some(&j) = table.get(&pt) {
+                    let cand = i * m + j;
+                    if sw_mul(cand, Some(g), a, p) == target_q {
+                        solved = true;
+                        break;
+                    }
+                }
             }
         }
         gamma = sw_add(gamma, step, a, p);
@@ -1178,4 +1204,32 @@ fn next_prime_u64(start: u64) -> u64 {
         cand = cand.saturating_add(2);
     }
     cand
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        find_safe_prime_of_bits, isqrt_ceil, solve_scaled_ecc_with_secret,
+        solve_scaled_lattes_with_secret,
+    };
+
+    #[test]
+    fn bsgs_solves_when_secret_is_exact_multiple_of_m() {
+        let (p, _) = find_safe_prime_of_bits(20);
+        let hasse_bound = p + 1 + 2 * isqrt_ceil(p);
+        let m = isqrt_ceil(hasse_bound);
+        let secret_multiple = 3 * m;
+
+        let (_, _, lattes_solved) = solve_scaled_lattes_with_secret(p, secret_multiple);
+        assert!(
+            lattes_solved,
+            "Lattes BSGS must solve when secret == 3 * m (gamma hits point at infinity)"
+        );
+
+        let (_, _, ecc_solved) = solve_scaled_ecc_with_secret(p, secret_multiple);
+        assert!(
+            ecc_solved,
+            "ECC BSGS must solve when secret == 3 * m (gamma hits point at infinity)"
+        );
+    }
 }

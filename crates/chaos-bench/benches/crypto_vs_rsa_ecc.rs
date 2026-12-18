@@ -48,13 +48,28 @@ fn bench_asymmetric_kem(c: &mut Criterion) {
     // ECC baselines: P-256 and X25519
     let mut ecc_group = c.benchmark_group("asymmetric/ecc");
     let mut rng_p256 = ChaCha20Rng::from_seed([0x33u8; 32]);
+    let p256_sk = P256EphemeralSecret::random(&mut rng_p256);
     let p256_peer_sk = P256EphemeralSecret::random(&mut rng_p256);
     let p256_peer_pk = p256_peer_sk.public_key();
-    ecc_group.bench_function("P256/keygen_ecdh", |b| {
+    ecc_group.bench_function("P256/keygen", |b| {
         b.iter(|| {
             let mut rng = ChaCha20Rng::from_seed([0x34u8; 32]);
             let sk = P256EphemeralSecret::random(&mut rng);
+            black_box(sk.public_key())
+        });
+    });
+    ecc_group.bench_function("P256/encaps", |b| {
+        b.iter(|| {
+            let mut rng = ChaCha20Rng::from_seed([0x35u8; 32]);
+            let sk = P256EphemeralSecret::random(&mut rng);
+            let pk = sk.public_key();
             let ss = sk.diffie_hellman(black_box(&p256_peer_pk));
+            black_box((pk, ss.raw_secret_bytes().len()))
+        });
+    });
+    ecc_group.bench_function("P256/decaps", |b| {
+        b.iter(|| {
+            let ss = p256_sk.diffie_hellman(black_box(&p256_peer_pk));
             black_box(ss.raw_secret_bytes().len())
         });
     });
