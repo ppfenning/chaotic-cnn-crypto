@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use chaos_cli::io_edge::{
-    DecryptKeySource, EncryptKeySource, KeygenMode, run_decrypt, run_encrypt, run_inspect,
-    run_keygen,
+    DecryptKeySource, EncryptKeySource, KeygenMode, PassphraseSource, run_decrypt, run_encrypt,
+    run_inspect, run_keygen,
 };
-use chaos_cli::wire::{CliError, parse_map_recipe};
+use chaos_cli::wire::{CliError, kdf_params_from_mib, parse_map_recipe};
 use chaos_core::DEFAULT_RECIPE;
 use chaos_kem::KemMode;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -25,6 +25,10 @@ struct Cli {
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum CliKem {
+    #[value(name = "pq-hybrid-chaos")]
+    PqHybridChaos,
+    #[value(name = "cnn-lwe")]
+    CnnLwe,
     #[value(name = "hybrid-chaos")]
     HybridChaos,
     #[value(name = "chebyshev")]
@@ -38,6 +42,8 @@ enum CliKem {
 impl From<CliKem> for KeygenMode {
     fn from(value: CliKem) -> Self {
         match value {
+            CliKem::PqHybridChaos => Self::Kem(KemMode::PqHybridChaos),
+            CliKem::CnnLwe => Self::Kem(KemMode::CnnLwe),
             CliKem::HybridChaos => Self::Kem(KemMode::HybridChaos),
             CliKem::Chebyshev => Self::Kem(KemMode::Chebyshev),
             CliKem::Lattes => Self::Kem(KemMode::Lattes),
@@ -51,27 +57,68 @@ enum Commands {
     /// Generate pure-chaos public/private or symmetric key files.
     Keygen {
         /// Key mode to generate.
-        #[arg(long = "kem", value_enum, default_value_t = CliKem::HybridChaos)]
+        #[arg(long = "kem", value_enum, default_value_t = CliKem::PqHybridChaos)]
         kem: CliKem,
 
         /// Base output path (writes <path>.key and, for asymmetric modes, <path>.pub).
         #[arg(short = 'o', long = "output")]
         output: PathBuf,
+
+        /// Protect the generated secret key with a passphrase read from a file.
+        #[arg(long = "passphrase-file", conflicts_with = "passphrase_env")]
+        passphrase_file: Option<PathBuf>,
+
+        /// Protect the generated secret key with a passphrase read from an environment variable.
+        #[arg(long = "passphrase-env", conflicts_with = "passphrase_file")]
+        passphrase_env: Option<String>,
+
+        /// Memory-hard KDF arena size in MiB (power of two, min 1, default 64).
+        #[arg(long = "kdf-mib", default_value_t = 64)]
+        kdf_mib: u32,
     },
 
     /// Encrypt a file or stdin into CCNN v1 authenticated ciphertext.
     Encrypt {
         /// Recipient armored public key file.
-        #[arg(long = "recipient", conflicts_with_all = ["symmetric", "key_file"])]
+        #[arg(
+            long = "recipient",
+            conflicts_with_all = ["symmetric", "key_file", "passphrase_file", "passphrase_env"]
+        )]
         recipient: Option<PathBuf>,
 
         /// Encrypt in standalone symmetric mode.
-        #[arg(long = "symmetric", requires = "key_file", conflicts_with = "recipient")]
+        #[arg(
+            long = "symmetric",
+            requires = "key_file",
+            conflicts_with_all = ["recipient", "passphrase_file", "passphrase_env"]
+        )]
         symmetric: bool,
 
         /// Armored symmetric key file (used with --symmetric).
-        #[arg(long = "key-file", requires = "symmetric", conflicts_with = "recipient")]
+        #[arg(
+            long = "key-file",
+            requires = "symmetric",
+            conflicts_with_all = ["recipient", "passphrase_file", "passphrase_env"]
+        )]
         key_file: Option<PathBuf>,
+
+        /// Encrypt in keyfile-free passphrase mode using a passphrase file.
+        #[arg(
+            long = "passphrase-file",
+            conflicts_with_all = ["recipient", "symmetric", "key_file", "passphrase_env"]
+        )]
+        passphrase_file: Option<PathBuf>,
+
+        /// Encrypt in keyfile-free passphrase mode using an environment variable.
+        #[arg(
+            long = "passphrase-env",
+            conflicts_with_all = ["recipient", "symmetric", "key_file", "passphrase_file"]
+        )]
+        passphrase_env: Option<String>,
+
+        /// Memory-hard KDF arena size in MiB (power of two, min 1, default 64).
+        #[arg(long = "kdf-mib", default_value_t = 64)]
+        kdf_mib: u32,
 
         /// Comma-separated chaotic map recipe (default: henon,ikeda,lorenz,tinkerbell,logistic,chirikov).
         #[arg(long = "maps")]
@@ -93,12 +140,34 @@ enum Commands {
         identity: Option<PathBuf>,
 
         /// Decrypt in standalone symmetric mode.
-        #[arg(long = "symmetric", requires = "key_file", conflicts_with = "identity")]
+        #[arg(
+            long = "symmetric",
+            requires = "key_file",
+            conflicts_with_all = ["identity", "passphrase_file", "passphrase_env"]
+        )]
         symmetric: bool,
 
         /// Armored symmetric key file (used with --symmetric).
-        #[arg(long = "key-file", requires = "symmetric", conflicts_with = "identity")]
+        #[arg(
+            long = "key-file",
+            requires = "symmetric",
+            conflicts_with_all = ["identity", "passphrase_file", "passphrase_env"]
+        )]
         key_file: Option<PathBuf>,
+
+        /// Passphrase file (for keyfile-free passphrase mode or unlocking an encrypted --identity).
+        #[arg(
+            long = "passphrase-file",
+            conflicts_with_all = ["symmetric", "key_file", "passphrase_env"]
+        )]
+        passphrase_file: Option<PathBuf>,
+
+        /// Passphrase environment variable (for keyfile-free passphrase mode or unlocking an encrypted --identity).
+        #[arg(
+            long = "passphrase-env",
+            conflicts_with_all = ["symmetric", "key_file", "passphrase_file"]
+        )]
+        passphrase_env: Option<String>,
 
         /// Input ciphertext file path (defaults to stdin).
         #[arg(short = 'i', long = "input")]
@@ -117,13 +186,41 @@ enum Commands {
     },
 }
 
+fn resolve_passphrase_source<'a>(
+    passphrase_file: Option<&'a std::path::Path>,
+    passphrase_env: Option<&'a str>,
+) -> Result<Option<PassphraseSource<'a>>, CliError> {
+    match (passphrase_file, passphrase_env) {
+        (Some(path), None) => Ok(Some(PassphraseSource::File(path))),
+        (None, Some(var)) => Ok(Some(PassphraseSource::Env(var))),
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) => Err(CliError::InvalidArguments(
+            "specify at most one of --passphrase-file or --passphrase-env".to_string(),
+        )),
+    }
+}
+
 fn dispatch(cli: Cli) -> Result<(), CliError> {
     match cli.command {
-        Commands::Keygen { kem, output } => run_keygen(kem.into(), &output),
+        Commands::Keygen {
+            kem,
+            output,
+            passphrase_file,
+            passphrase_env,
+            kdf_mib,
+        } => {
+            let kdf_params = kdf_params_from_mib(kdf_mib)?;
+            let pass_src =
+                resolve_passphrase_source(passphrase_file.as_deref(), passphrase_env.as_deref())?;
+            run_keygen(kem.into(), &output, pass_src, kdf_params)
+        }
         Commands::Encrypt {
             recipient,
             symmetric,
             key_file,
+            passphrase_file,
+            passphrase_env,
+            kdf_mib,
             maps,
             input,
             output,
@@ -132,12 +229,19 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 Some(csv) => parse_map_recipe(&csv)?,
                 None => DEFAULT_RECIPE.to_vec(),
             };
-            let key_source = match (recipient.as_deref(), symmetric, key_file.as_deref()) {
-                (Some(pub_path), false, None) => EncryptKeySource::RecipientPath(pub_path),
-                (None, true, Some(sym_path)) => EncryptKeySource::SymmetricPath(sym_path),
+            let pass_src =
+                resolve_passphrase_source(passphrase_file.as_deref(), passphrase_env.as_deref())?;
+            let key_source = match (recipient.as_deref(), symmetric, key_file.as_deref(), pass_src)
+            {
+                (Some(pub_path), false, None, None) => EncryptKeySource::RecipientPath(pub_path),
+                (None, true, Some(sym_path), None) => EncryptKeySource::SymmetricPath(sym_path),
+                (None, false, None, Some(source)) => {
+                    let params = kdf_params_from_mib(kdf_mib)?;
+                    EncryptKeySource::Passphrase { source, params }
+                }
                 _ => {
                     return Err(CliError::InvalidArguments(
-                        "specify either --recipient <pub-file> or --symmetric --key-file <key-file>"
+                        "specify --recipient <pub-file>, --symmetric --key-file <key-file>, or --passphrase-file/--passphrase-env"
                             .to_string(),
                     ));
                 }
@@ -148,15 +252,23 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             identity,
             symmetric,
             key_file,
+            passphrase_file,
+            passphrase_env,
             input,
             output,
         } => {
-            let key_source = match (identity.as_deref(), symmetric, key_file.as_deref()) {
-                (Some(id_path), false, None) => DecryptKeySource::IdentityPath(id_path),
-                (None, true, Some(sym_path)) => DecryptKeySource::SymmetricPath(sym_path),
+            let pass_src =
+                resolve_passphrase_source(passphrase_file.as_deref(), passphrase_env.as_deref())?;
+            let key_source = match (identity.as_deref(), symmetric, key_file.as_deref(), pass_src) {
+                (Some(id_path), false, None, passphrase) => DecryptKeySource::IdentityPath {
+                    path: id_path,
+                    passphrase,
+                },
+                (None, true, Some(sym_path), None) => DecryptKeySource::SymmetricPath(sym_path),
+                (None, false, None, Some(source)) => DecryptKeySource::Passphrase(source),
                 _ => {
                     return Err(CliError::InvalidArguments(
-                        "specify either --identity <key-file> or --symmetric --key-file <key-file>"
+                        "specify --identity <key-file> (optionally with --passphrase-file/--passphrase-env), --symmetric --key-file <key-file>, or --passphrase-file/--passphrase-env"
                             .to_string(),
                     ));
                 }

@@ -1,6 +1,8 @@
 use core::fmt;
 
-use chaos_core::{CoreError, MapKind, MapRegistry, open_payload, seal_payload};
+use chaos_core::{
+    CoreError, MapKind, MapRegistry, MemHardParams, cnn_kdf_memhard, open_payload, seal_payload,
+};
 use chaos_kem::{
     CHEB_ELEM_LEN, KemError, KemMode, LATTES_ELEM_LEN, LWE_CAPSULE_LEN, PublicKey, SecretKey,
     decaps, encaps_with_seed,
@@ -16,6 +18,9 @@ pub const MAX_RECIPE_LEN: usize = 16;
 /// Nonce length in bytes (192-bit nonce).
 pub const NONCE_LEN: usize = 24;
 
+/// Passphrase capsule length in bytes: `[m_cost_kib: u32 LE, t_cost: u32 LE, salt: [u8; 32]]`.
+pub const PASSPHRASE_CAPSULE_LEN: usize = 4 + 4 + 32;
+
 /// Typed errors across the pure wire codec and thin CLI edge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliError {
@@ -24,6 +29,7 @@ pub enum CliError {
     InvalidRecipe,
     InvalidMapName(String),
     ModeMismatch,
+    PassphraseRequired,
     InvalidArguments(String),
     Core(CoreError),
     Kem(KemError),
@@ -41,6 +47,10 @@ impl fmt::Display for CliError {
             Self::ModeMismatch => write!(
                 f,
                 "key type does not match the ciphertext encryption mode"
+            ),
+            Self::PassphraseRequired => write!(
+                f,
+                "secret key is passphrase-encrypted; supply --passphrase-file or --passphrase-env"
             ),
             Self::InvalidArguments(msg) => write!(f, "invalid CLI arguments: {msg}"),
             Self::Core(err) => write!(f, "core cryptographic error: {err}"),
@@ -75,6 +85,7 @@ pub enum WireMode {
     HybridChaos = 0x03,
     CnnLwe = 0x04,
     PqHybridChaos = 0x05,
+    Passphrase = 0x06,
 }
 
 impl WireMode {
@@ -87,11 +98,12 @@ impl WireMode {
             0x03 => Ok(Self::HybridChaos),
             0x04 => Ok(Self::CnnLwe),
             0x05 => Ok(Self::PqHybridChaos),
+            0x06 => Ok(Self::Passphrase),
             other => Err(CliError::InvalidMode(other)),
         }
     }
 
-    /// Expected KEM capsule byte length for this wire mode.
+    /// Expected capsule byte length for this wire mode.
     pub const fn expected_capsule_len(self) -> usize {
         match self {
             Self::Symmetric => 0,
@@ -100,6 +112,7 @@ impl WireMode {
             Self::HybridChaos => CHEB_ELEM_LEN + LATTES_ELEM_LEN,
             Self::CnnLwe => LWE_CAPSULE_LEN,
             Self::PqHybridChaos => CHEB_ELEM_LEN + LATTES_ELEM_LEN + LWE_CAPSULE_LEN,
+            Self::Passphrase => PASSPHRASE_CAPSULE_LEN,
         }
     }
 
@@ -112,6 +125,7 @@ impl WireMode {
             Self::HybridChaos => "hybrid-chaos",
             Self::CnnLwe => "cnn-lwe",
             Self::PqHybridChaos => "pq-hybrid-chaos",
+            Self::Passphrase => "passphrase",
         }
     }
 
@@ -134,6 +148,17 @@ impl WireMode {
             PublicKey::Hybrid { .. } => Self::HybridChaos,
             PublicKey::CnnLwe(_) => Self::CnnLwe,
             PublicKey::PqHybrid { .. } => Self::PqHybridChaos,
+        }
+    }
+
+    /// Determine the `WireMode` associated with a recipient `SecretKey`.
+    pub const fn from_secret_key(sk: &SecretKey) -> Self {
+        match sk {
+            SecretKey::Chebyshev { .. } => Self::Chebyshev,
+            SecretKey::Lattes { .. } => Self::Lattes,
+            SecretKey::Hybrid { .. } => Self::HybridChaos,
+            SecretKey::CnnLwe { .. } => Self::CnnLwe,
+            SecretKey::PqHybrid { .. } => Self::PqHybridChaos,
         }
     }
 }
@@ -231,17 +256,61 @@ impl WireHeader {
 }
 
 /// Key material supplied to encryption.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum EncryptKey<'a> {
     Symmetric(&'a [u8; 32]),
     Recipient(&'a PublicKey),
+    Passphrase {
+        passphrase: Zeroizing<Vec<u8>>,
+        salt: [u8; 32],
+        params: MemHardParams,
+    },
 }
 
 /// Key material supplied to decryption.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum DecryptKey<'a> {
     Symmetric(&'a [u8; 32]),
     Identity(&'a SecretKey),
+    Passphrase(Zeroizing<Vec<u8>>),
+}
+
+/// Convert a CLI `--kdf-mib` memory cost into validated `MemHardParams` (`t_cost = 2`).
+pub fn kdf_params_from_mib(mib: u32) -> Result<MemHardParams, CliError> {
+    let m_cost_kib = mib
+        .checked_mul(1024)
+        .ok_or(CliError::Core(CoreError::InvalidKdfParams))?;
+    let params = MemHardParams {
+        m_cost_kib,
+        t_cost: 2,
+    };
+    params.validate()?;
+    Ok(params)
+}
+
+/// Decode a 40-byte `WireMode::Passphrase` capsule `[m_cost_kib: u32 LE, t_cost: u32 LE, salt: [u8; 32]]`.
+pub fn decode_passphrase_capsule(capsule: &[u8]) -> Result<(MemHardParams, [u8; 32]), CliError> {
+    if capsule.len() != PASSPHRASE_CAPSULE_LEN {
+        return Err(CliError::InvalidHeader);
+    }
+    let m_bytes: [u8; 4] = capsule
+        .get(0..4)
+        .and_then(|s| s.try_into().ok())
+        .ok_or(CliError::InvalidHeader)?;
+    let t_bytes: [u8; 4] = capsule
+        .get(4..8)
+        .and_then(|s| s.try_into().ok())
+        .ok_or(CliError::InvalidHeader)?;
+    let salt: [u8; 32] = capsule
+        .get(8..40)
+        .and_then(|s| s.try_into().ok())
+        .ok_or(CliError::InvalidHeader)?;
+    let params = MemHardParams {
+        m_cost_kib: u32::from_le_bytes(m_bytes),
+        t_cost: u32::from_le_bytes(t_bytes),
+    };
+    params.validate()?;
+    Ok((params, salt))
 }
 
 /// Parse a comma-separated map recipe (e.g. `"henon,tinkerbell,chirikov"`) into map IDs.
@@ -306,6 +375,26 @@ pub fn prepare_encrypt_header(
                 Zeroizing::new(shared_secret),
             ))
         }
+        EncryptKey::Passphrase {
+            passphrase,
+            salt,
+            params,
+        } => {
+            let derived = cnn_kdf_memhard(&passphrase, &salt, params)?;
+            let mut capsule = Vec::with_capacity(PASSPHRASE_CAPSULE_LEN);
+            capsule.extend_from_slice(&params.m_cost_kib.to_le_bytes());
+            capsule.extend_from_slice(&params.t_cost.to_le_bytes());
+            capsule.extend_from_slice(&salt);
+            Ok((
+                WireHeader {
+                    mode: WireMode::Passphrase,
+                    recipe: recipe.to_vec(),
+                    capsule,
+                    nonce,
+                },
+                Zeroizing::new(derived),
+            ))
+        }
     }
 }
 
@@ -316,43 +405,34 @@ pub fn derive_decrypt_key(
 ) -> Result<Zeroizing<[u8; 32]>, CliError> {
     match (header.mode, key) {
         (WireMode::Symmetric, DecryptKey::Symmetric(sym)) => Ok(Zeroizing::new(*sym)),
-        (WireMode::Symmetric, DecryptKey::Identity(_)) => Err(CliError::ModeMismatch),
-        (WireMode::Chebyshev, DecryptKey::Identity(sk @ SecretKey::Chebyshev { .. }))
-        | (WireMode::Lattes, DecryptKey::Identity(sk @ SecretKey::Lattes { .. }))
-        | (WireMode::HybridChaos, DecryptKey::Identity(sk @ SecretKey::Hybrid { .. }))
-        | (WireMode::CnnLwe, DecryptKey::Identity(sk @ SecretKey::CnnLwe { .. }))
-        | (WireMode::PqHybridChaos, DecryptKey::Identity(sk @ SecretKey::PqHybrid { .. })) => {
+        (WireMode::Passphrase, DecryptKey::Passphrase(passphrase)) => {
+            let (params, salt) = decode_passphrase_capsule(&header.capsule)?;
+            let derived = cnn_kdf_memhard(&passphrase, &salt, params)?;
+            Ok(Zeroizing::new(derived))
+        }
+        (mode, DecryptKey::Identity(sk)) if WireMode::from_secret_key(sk) == mode => {
             let ss = decaps(sk, &header.capsule)?;
             Ok(Zeroizing::new(ss))
         }
-        (WireMode::Chebyshev, DecryptKey::Symmetric(_))
-        | (WireMode::Chebyshev, DecryptKey::Identity(SecretKey::Lattes { .. }))
-        | (WireMode::Chebyshev, DecryptKey::Identity(SecretKey::Hybrid { .. }))
-        | (WireMode::Chebyshev, DecryptKey::Identity(SecretKey::CnnLwe { .. }))
-        | (WireMode::Chebyshev, DecryptKey::Identity(SecretKey::PqHybrid { .. }))
-        | (WireMode::Lattes, DecryptKey::Symmetric(_))
-        | (WireMode::Lattes, DecryptKey::Identity(SecretKey::Chebyshev { .. }))
-        | (WireMode::Lattes, DecryptKey::Identity(SecretKey::Hybrid { .. }))
-        | (WireMode::Lattes, DecryptKey::Identity(SecretKey::CnnLwe { .. }))
-        | (WireMode::Lattes, DecryptKey::Identity(SecretKey::PqHybrid { .. }))
-        | (WireMode::HybridChaos, DecryptKey::Symmetric(_))
-        | (WireMode::HybridChaos, DecryptKey::Identity(SecretKey::Chebyshev { .. }))
-        | (WireMode::HybridChaos, DecryptKey::Identity(SecretKey::Lattes { .. }))
-        | (WireMode::HybridChaos, DecryptKey::Identity(SecretKey::CnnLwe { .. }))
-        | (WireMode::HybridChaos, DecryptKey::Identity(SecretKey::PqHybrid { .. }))
-        | (WireMode::CnnLwe, DecryptKey::Symmetric(_))
-        | (WireMode::CnnLwe, DecryptKey::Identity(SecretKey::Chebyshev { .. }))
-        | (WireMode::CnnLwe, DecryptKey::Identity(SecretKey::Lattes { .. }))
-        | (WireMode::CnnLwe, DecryptKey::Identity(SecretKey::Hybrid { .. }))
-        | (WireMode::CnnLwe, DecryptKey::Identity(SecretKey::PqHybrid { .. }))
-        | (WireMode::PqHybridChaos, DecryptKey::Symmetric(_))
-        | (WireMode::PqHybridChaos, DecryptKey::Identity(SecretKey::Chebyshev { .. }))
-        | (WireMode::PqHybridChaos, DecryptKey::Identity(SecretKey::Lattes { .. }))
-        | (WireMode::PqHybridChaos, DecryptKey::Identity(SecretKey::Hybrid { .. }))
-        | (WireMode::PqHybridChaos, DecryptKey::Identity(SecretKey::CnnLwe { .. })) => {
-            Err(CliError::ModeMismatch)
-        }
+        (
+            WireMode::Symmetric
+            | WireMode::Chebyshev
+            | WireMode::Lattes
+            | WireMode::HybridChaos
+            | WireMode::CnnLwe
+            | WireMode::PqHybridChaos
+            | WireMode::Passphrase,
+            DecryptKey::Symmetric(_) | DecryptKey::Identity(_) | DecryptKey::Passphrase(_),
+        ) => Err(CliError::ModeMismatch),
     }
+}
+
+/// Alias for [`derive_decrypt_key`] matching the hardening plan specification.
+pub fn resolve_decrypt_key(
+    header: &WireHeader,
+    key: DecryptKey<'_>,
+) -> Result<Zeroizing<[u8; 32]>, CliError> {
+    derive_decrypt_key(header, key)
 }
 
 /// Pure single-buffer encryption into a complete `CCNN\x01` wire ciphertext.
@@ -425,11 +505,36 @@ pub fn inspect_header(header: &WireHeader) -> String {
         .map(|b| format!("{b:02x}"))
         .collect();
 
+    let kdf_line = match header.mode {
+        WireMode::Passphrase => match decode_passphrase_capsule(&header.capsule) {
+            Ok((params, _)) => {
+                let mem = if params.m_cost_kib >= 1024 && params.m_cost_kib % 1024 == 0 {
+                    format!("{} MiB", params.m_cost_kib / 1024)
+                } else {
+                    format!("{} KiB", params.m_cost_kib)
+                };
+                let pass_word = if params.t_cost == 1 { "pass" } else { "passes" };
+                format!(
+                    "KDF: cnn-kdf-memhard ({mem}, {} {pass_word})\n",
+                    params.t_cost
+                )
+            }
+            Err(_) => "KDF: invalid parameters\n".to_string(),
+        },
+        WireMode::Symmetric
+        | WireMode::Chebyshev
+        | WireMode::Lattes
+        | WireMode::HybridChaos
+        | WireMode::CnnLwe
+        | WireMode::PqHybridChaos => String::new(),
+    };
+
     format!(
-        "Format: CCNN v1\nMode: {}\nMaps: {}\nCapsule: {} bytes\nNonce: {}\n",
+        "Format: CCNN v1\nMode: {}\nMaps: {}\nCapsule: {} bytes\n{}Nonce: {}\n",
         header.mode.label(),
         maps,
         header.capsule.len(),
+        kdf_line,
         nonce_hex
     )
 }
