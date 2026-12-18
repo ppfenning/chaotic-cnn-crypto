@@ -3,9 +3,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 use crate::{CoreError, DEFAULT_RECIPE, MapRegistry, MapState};
 
 pub(crate) const PRIMER_ROUNDS: usize = 64;
-pub(crate) const BLOCK_ROUNDS: usize = 2;
+pub(crate) const BLOCK_ROUNDS: usize = 6;
 pub(crate) const FINAL_ROUNDS: usize = 32;
-pub(crate) const FRAME_ROUNDS: usize = 4;
+pub(crate) const FRAME_ROUNDS: usize = 8;
 
 const RATE_BYTES: usize = 16;
 const GOLDEN_RATIO: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -54,7 +54,7 @@ const fn quarter_mix(a: u64, b: u64, c: u64, d: u64) -> (u64, u64, u64, u64) {
 }
 
 #[inline]
-const fn diffuse_state(s: [u64; 8], round_const: u64) -> [u64; 8] {
+pub(crate) const fn diffuse_state(s: [u64; 8], round_const: u64) -> [u64; 8] {
     let s0 = s[0] ^ round_const;
     let s4 = s[4].wrapping_add(round_const.rotate_left(19));
     let (a0, b0, c0, d0) = quarter_mix(s0, s[1], s[2], s[3]);
@@ -270,10 +270,15 @@ impl CnnSponge {
         self
     }
 
-    /// Absorb the chunk frame `(chunk_index.to_le_bytes(), if is_final { 2 } else { 1 })` + 4 rounds.
+    /// Absorb the chunk frame `(chunk_index.to_le_bytes(), if is_final { 2 } else { 1 })` + `FRAME_ROUNDS` rounds.
     pub(crate) fn absorb_chunk_frame(self, chunk_index: u64, is_final: bool) -> Self {
-        let idx_bytes = chunk_index.to_le_bytes();
         let flag = if is_final { 2u8 } else { 1u8 };
+        self.absorb_domain_frame(chunk_index, flag)
+    }
+
+    /// Absorb a domain-separated chunk frame `(chunk_index.to_le_bytes(), domain)` + `FRAME_ROUNDS` rounds.
+    pub(crate) fn absorb_domain_frame(self, chunk_index: u64, domain: u8) -> Self {
+        let idx_bytes = chunk_index.to_le_bytes();
         let frame = [
             idx_bytes[0],
             idx_bytes[1],
@@ -283,7 +288,7 @@ impl CnnSponge {
             idx_bytes[5],
             idx_bytes[6],
             idx_bytes[7],
-            flag,
+            domain,
             0x80,
             0,
             0,

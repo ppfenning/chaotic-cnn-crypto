@@ -72,6 +72,49 @@ const fn mul_q60(a: i128, b: i128) -> i128 {
     (a * b) >> POLY_SHIFT
 }
 
+/// Pure, branchless, constant-time 128-bit binary shift-subtract division and remainder.
+///
+/// Executes a fixed 128 iterations using bitwise masks with zero `/` or `%` operators.
+/// Returns `(0, num)` when `den == 0` without panicking.
+#[inline]
+const fn ct_udivrem_u128(num: u128, den: u128) -> (u128, u128) {
+    let mut quot: u128 = 0;
+    let mut rem: u128 = 0;
+    let mut bit: u32 = 128;
+
+    // FP bend: fixed 128-iteration constant-time shift-subtract accumulator loop
+    // required in `const fn` to avoid CPU `idiv` instructions and secret-dependent branches.
+    while bit > 0 {
+        bit -= 1;
+        let top_carry = rem >> 127;
+        let shifted_rem = (rem << 1) | ((num >> bit) & 1);
+        let (diff, borrow) = shifted_rem.overflowing_sub(den);
+        let take = top_carry | (1_u128 ^ (borrow as u128));
+        let mask = 0_u128.wrapping_sub(take);
+        rem = (diff & mask) | (shifted_rem & !mask);
+        quot = (quot << 1) | take;
+    }
+
+    let den_nonzero = ((den | den.wrapping_neg()) >> 127) & 1;
+    let nz_mask = 0_u128.wrapping_sub(den_nonzero);
+    let final_quot = quot & nz_mask;
+    let final_rem = (rem & nz_mask) | (num & !nz_mask);
+    (final_quot, final_rem)
+}
+
+/// Branchless constant-time Euclidean remainder of signed `val` modulo positive `modulus`.
+#[inline]
+const fn ct_rem_euclid_i128(val: i128, modulus: u128) -> i128 {
+    let is_neg = ((val >> 127) as u128) & 1;
+    let neg_mask = 0_u128.wrapping_sub(is_neg);
+    let abs_val = ((val as u128) ^ neg_mask).wrapping_sub(neg_mask);
+    let (_, abs_rem) = ct_udivrem_u128(abs_val, modulus);
+    let rem_nonzero = ((abs_rem | abs_rem.wrapping_neg()) >> 127) & 1;
+    let flip_mask = neg_mask & 0_u128.wrapping_sub(rem_nonzero);
+    let euclid_rem = (modulus.wrapping_sub(abs_rem) & flip_mask) | (abs_rem & !flip_mask);
+    euclid_rem as i128
+}
+
 impl Fp64 {
     /// Number of fractional bits in Q16.48 representation.
     pub const FRAC_BITS: u32 = 48;
@@ -131,9 +174,18 @@ impl Fp64 {
     /// Q16.48 division by a positive denominator, clamping `pos_den` to raw `>= 1`.
     #[inline]
     pub const fn div_pos(self, pos_den: Self) -> Self {
-        let den = if pos_den.0 < 1 { 1_i128 } else { pos_den.0 as i128 };
+        let is_pos = (pos_den.0 > 0) as u128;
+        let pos_mask = 0_u128.wrapping_sub(is_pos);
+        let den = ((pos_den.0 as u128) & pos_mask) | (1_u128 & !pos_mask);
+
         let scaled = (self.0 as i128) << Self::FRAC_BITS;
-        Self(saturate_i128_to_i64(scaled / den))
+        let is_neg = ((scaled >> 127) as u128) & 1;
+        let neg_mask = 0_u128.wrapping_sub(is_neg);
+        let abs_scaled = ((scaled as u128) ^ neg_mask).wrapping_sub(neg_mask);
+
+        let (abs_q, _) = ct_udivrem_u128(abs_scaled, den);
+        let signed_q = ((abs_q ^ neg_mask).wrapping_sub(neg_mask)) as i128;
+        Self(saturate_i128_to_i64(signed_q))
     }
 
     /// Deterministic symmetric basin folding into `[-bound, bound)`.
@@ -146,17 +198,17 @@ impl Fp64 {
             return Self(0);
         }
         let b = bound.0 as i128;
-        let period = b << 1;
+        let period = (b as u128) << 1;
         let shifted = (self.0 as i128) + b;
-        let wrapped = shifted.rem_euclid(period) - b;
+        let wrapped = ct_rem_euclid_i128(shifted, period) - b;
         Self(wrapped as i64)
     }
 
     /// Reduce an angle modulo `TWO_PI` into `[0, TWO_PI)`.
     #[inline]
     pub const fn wrap_two_pi(self) -> Self {
-        let period = Self::TWO_PI.0 as i128;
-        let wrapped = (self.0 as i128).rem_euclid(period);
+        let period = Self::TWO_PI.0 as u128;
+        let wrapped = ct_rem_euclid_i128(self.0 as i128, period);
         Self(wrapped as i64)
     }
 

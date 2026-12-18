@@ -1,5 +1,5 @@
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::sponge::{BLOCK_ROUNDS, FINAL_ROUNDS};
 use crate::{CnnSponge, CoreError, MapRegistry};
@@ -28,9 +28,35 @@ pub struct EncryptedChunk {
 #[derive(Clone)]
 pub struct AeadSession {
     sponge: CnnSponge,
+    recipe: Vec<u8>,
+    registry: MapRegistry,
 }
 
 impl ZeroizeOnDrop for AeadSession {}
+
+fn ratchet_sponge(
+    sponge: CnnSponge,
+    chunk_index: u64,
+    recipe: &[u8],
+    registry: &MapRegistry,
+) -> Result<CnnSponge, CoreError> {
+    let ratcheted = sponge.absorb_domain_frame(chunk_index, 0xFF);
+    let (ratcheted, key_raw) = ratcheted.squeeze_32();
+    let (_, nonce_raw) = ratcheted.squeeze_32();
+
+    let next_key = Zeroizing::new(key_raw);
+    let nonce_raw = Zeroizing::new(nonce_raw);
+    let mut next_nonce = Zeroizing::new([0u8; 24]);
+    next_nonce.copy_from_slice(&nonce_raw[..24]);
+
+    CnnSponge::init(
+        b"chaos-cnn-ratchet-v2",
+        &next_key,
+        &next_nonce,
+        recipe,
+        registry,
+    )
+}
 
 impl AeadSession {
     /// Create a new AEAD session bound to `key`, `nonce`, `aad`, and `recipe`.
@@ -44,7 +70,11 @@ impl AeadSession {
         let sponge = CnnSponge::init(b"chaos-cnn-aead-v1", key, nonce, recipe, registry)?
             .absorb(&(aad.len() as u64).to_le_bytes())
             .absorb(aad);
-        Ok(Self { sponge })
+        Ok(Self {
+            sponge,
+            recipe: recipe.to_vec(),
+            registry: registry.clone(),
+        })
     }
 
     /// Encrypt and authenticate one chunk (`<= CHUNK_SIZE` bytes), returning the advanced session.
@@ -87,9 +117,16 @@ impl AeadSession {
         sponge = sponge.set_rate(padded_rate).cnn_permute(BLOCK_ROUNDS);
 
         let (next_sponge, tag) = sponge.cnn_permute(FINAL_ROUNDS).squeeze_32();
+        let next_sponge = if is_final {
+            next_sponge
+        } else {
+            ratchet_sponge(next_sponge, chunk_index, &self.recipe, &self.registry)?
+        };
         Ok((
             Self {
                 sponge: next_sponge,
+                recipe: self.recipe,
+                registry: self.registry,
             },
             EncryptedChunk {
                 is_final,
@@ -140,9 +177,17 @@ impl AeadSession {
             return Err(CoreError::AuthFailed);
         }
 
+        let next_sponge = if chunk.is_final {
+            next_sponge
+        } else {
+            ratchet_sponge(next_sponge, chunk_index, &self.recipe, &self.registry)?
+        };
+
         Ok((
             Self {
                 sponge: next_sponge,
+                recipe: self.recipe,
+                registry: self.registry,
             },
             plaintext,
         ))
