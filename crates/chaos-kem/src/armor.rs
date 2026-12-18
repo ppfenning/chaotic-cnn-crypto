@@ -292,7 +292,7 @@ fn serialize_secret_key(sk: &SecretKey) -> (u8, Vec<u8>) {
             (TAG_SK_HYBRID, buf)
         }
         SecretKey::CnnLwe { sk } => {
-            let lwe_bytes = sk.to_bytes();
+            let lwe_bytes = Zeroizing::new(sk.to_bytes());
             (TAG_SK_LWE, lwe_bytes.to_vec())
         }
         SecretKey::PqHybrid {
@@ -302,7 +302,7 @@ fn serialize_secret_key(sk: &SecretKey) -> (u8, Vec<u8>) {
             lattes_pk,
             lwe_sk,
         } => {
-            let lwe_bytes = lwe_sk.to_bytes();
+            let lwe_bytes = Zeroizing::new(lwe_sk.to_bytes());
             let mut buf = Vec::with_capacity((CHEB_ELEM_LEN + LATTES_ELEM_LEN) * 2 + LWE_SK_LEN);
             buf.extend_from_slice(cheb_sk.as_bytes());
             buf.extend_from_slice(&cheb_pk.0);
@@ -378,11 +378,11 @@ fn deserialize_secret_key(tag: u8, payload: &[u8]) -> Result<SecretKey, KemError
             })
         }
         TAG_SK_LWE => {
-            let bytes: &[u8; LWE_SK_LEN] = payload
+            let bytes: [u8; LWE_SK_LEN] = payload
                 .try_into()
                 .map_err(|_| KemError::InvalidKeyFormat)?;
             Ok(SecretKey::CnnLwe {
-                sk: Box::new(LweSecretKey::from_bytes(bytes)),
+                sk: Box::new(LweSecretKey::from_bytes(bytes)?),
             })
         }
         TAG_SK_PQ_HYBRID => {
@@ -407,7 +407,7 @@ fn deserialize_secret_key(tag: u8, payload: &[u8]) -> Result<SecretKey, KemError
             let lattes_pk_bytes: [u8; LATTES_ELEM_LEN] = lattes_pk_s
                 .try_into()
                 .map_err(|_| KemError::InvalidKeyFormat)?;
-            let lwe_bytes: &[u8; LWE_SK_LEN] = lwe_part
+            let lwe_bytes: [u8; LWE_SK_LEN] = lwe_part
                 .try_into()
                 .map_err(|_| KemError::InvalidKeyFormat)?;
 
@@ -416,7 +416,7 @@ fn deserialize_secret_key(tag: u8, payload: &[u8]) -> Result<SecretKey, KemError
                 cheb_pk: ChebPublicKey(cheb_pk_bytes),
                 lattes_sk: LattesSecretKey::from_bytes(lattes_sk_bytes),
                 lattes_pk: LattesPublicKey(lattes_pk_bytes),
-                lwe_sk: Box::new(LweSecretKey::from_bytes(lwe_bytes)),
+                lwe_sk: Box::new(LweSecretKey::from_bytes(lwe_bytes)?),
             })
         }
         _ => Err(KemError::InvalidKeyFormat),
