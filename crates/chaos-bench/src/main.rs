@@ -8,6 +8,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::hint::black_box;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -174,9 +175,9 @@ fn measure_asymmetric() -> Result<Vec<AsymmetricRow>, Box<dyn std::error::Error>
     ] {
         let t0 = Instant::now();
         let (pk, sk) = {
-            let mut last = keygen_from_seed(mode, &seed);
+            let mut last = black_box(keygen_from_seed(mode, black_box(&seed)));
             for _ in 1..iters {
-                last = keygen_from_seed(mode, &seed);
+                last = black_box(keygen_from_seed(mode, black_box(&seed)));
             }
             last
         };
@@ -185,14 +186,15 @@ fn measure_asymmetric() -> Result<Vec<AsymmetricRow>, Box<dyn std::error::Error>
         let t1 = Instant::now();
         let mut last_cap = Vec::new();
         for _ in 0..iters {
-            let (cap, _) = encaps_with_seed(&pk, &eph_seed)?;
-            last_cap = cap;
+            let (cap, ss) = encaps_with_seed(black_box(&pk), black_box(&eph_seed))?;
+            let _ = black_box(ss);
+            last_cap = black_box(cap);
         }
         let encaps_ms = t1.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
 
         let t2 = Instant::now();
         for _ in 0..iters {
-            let _ = decaps(&sk, &last_cap)?;
+            let _ = black_box(decaps(black_box(&sk), black_box(&last_cap))?);
         }
         let decaps_ms = t2.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
 
@@ -214,24 +216,24 @@ fn measure_asymmetric() -> Result<Vec<AsymmetricRow>, Box<dyn std::error::Error>
 
     let t_p256_kg = Instant::now();
     let mut last_p256_sk = P256EphemeralSecret::random(&mut rng_p);
-    let _ = last_p256_sk.public_key();
+    let _ = black_box(last_p256_sk.public_key());
     for _ in 1..ecc_iters {
         last_p256_sk = P256EphemeralSecret::random(&mut rng_p);
-        let _ = last_p256_sk.public_key();
+        let _ = black_box(last_p256_sk.public_key());
     }
     let p256_kg_ms = t_p256_kg.elapsed().as_secs_f64() * 1000.0 / f64::from(ecc_iters);
 
     let t_p256_enc = Instant::now();
     for _ in 0..ecc_iters {
         let eph_sk = P256EphemeralSecret::random(&mut rng_p);
-        let _ = eph_sk.public_key();
-        let _ = eph_sk.diffie_hellman(&peer_pk);
+        let _ = black_box(eph_sk.public_key());
+        let _ = black_box(eph_sk.diffie_hellman(black_box(&peer_pk)));
     }
     let p256_enc_ms = t_p256_enc.elapsed().as_secs_f64() * 1000.0 / f64::from(ecc_iters);
 
     let t_p256_dec = Instant::now();
     for _ in 0..ecc_iters {
-        let _ = last_p256_sk.diffie_hellman(&peer_pk);
+        let _ = black_box(last_p256_sk.diffie_hellman(black_box(&peer_pk)));
     }
     let p256_dec_ms = t_p256_dec.elapsed().as_secs_f64() * 1000.0 / f64::from(ecc_iters);
 
@@ -251,14 +253,15 @@ fn measure_asymmetric() -> Result<Vec<AsymmetricRow>, Box<dyn std::error::Error>
     let x_peer_pk = X25519PublicKey::from(&x_peer_sk);
     let t_x_kg = Instant::now();
     let mut last_x_sk = X25519StaticSecret::random_from_rng(&mut rng_x);
+    let _ = black_box(X25519PublicKey::from(&last_x_sk));
     for _ in 1..x_iters {
         last_x_sk = X25519StaticSecret::random_from_rng(&mut rng_x);
-        let _ = X25519PublicKey::from(&last_x_sk);
+        let _ = black_box(X25519PublicKey::from(&last_x_sk));
     }
     let x_kg_ms = t_x_kg.elapsed().as_secs_f64() * 1000.0 / f64::from(x_iters);
     let t_x_dh = Instant::now();
     for _ in 0..x_iters {
-        let _ = last_x_sk.diffie_hellman(&x_peer_pk);
+        let _ = black_box(last_x_sk.diffie_hellman(black_box(&x_peer_pk)));
     }
     let x_dh_ms = t_x_dh.elapsed().as_secs_f64() * 1000.0 / f64::from(x_iters);
     rows.push(AsymmetricRow {
@@ -275,7 +278,7 @@ fn measure_asymmetric() -> Result<Vec<AsymmetricRow>, Box<dyn std::error::Error>
     for (label, bits) in [("RSA-2048", 2048usize), ("RSA-3072", 3072usize)] {
         let mut rng_r = ChaCha20Rng::from_seed([0x66u8; 32]);
         let t_kg = Instant::now();
-        let priv_key = RsaPrivateKey::new(&mut rng_r, bits)?;
+        let priv_key = black_box(RsaPrivateKey::new(&mut rng_r, bits)?);
         let keygen_ms = t_kg.elapsed().as_secs_f64() * 1000.0;
         let pub_key = RsaPublicKey::from(&priv_key);
 
@@ -283,13 +286,17 @@ fn measure_asymmetric() -> Result<Vec<AsymmetricRow>, Box<dyn std::error::Error>
         let t_enc = Instant::now();
         let mut last_ct = Vec::new();
         for _ in 0..rsa_iters {
-            last_ct = pub_key.encrypt(&mut rng_r, Oaep::new::<Sha256>(), &secret_msg)?;
+            last_ct = black_box(pub_key.encrypt(
+                &mut rng_r,
+                Oaep::new::<Sha256>(),
+                black_box(&secret_msg),
+            )?);
         }
         let encaps_ms = t_enc.elapsed().as_secs_f64() * 1000.0 / f64::from(rsa_iters);
 
         let t_dec = Instant::now();
         for _ in 0..rsa_iters {
-            let _ = priv_key.decrypt(Oaep::new::<Sha256>(), &last_ct)?;
+            let _ = black_box(priv_key.decrypt(Oaep::new::<Sha256>(), black_box(&last_ct))?);
         }
         let decaps_ms = t_dec.elapsed().as_secs_f64() * 1000.0 / f64::from(rsa_iters);
 
@@ -325,7 +332,14 @@ fn measure_throughput() -> Result<Vec<ThroughputRow>, Box<dyn std::error::Error>
 
         let t0 = Instant::now();
         for _ in 0..iters {
-            let _ = seal_payload(&key, &nonce24, aad, &DEFAULT_RECIPE, &registry, &payload)?;
+            let _ = black_box(seal_payload(
+                black_box(&key),
+                black_box(&nonce24),
+                black_box(aad),
+                &DEFAULT_RECIPE,
+                &registry,
+                black_box(&payload),
+            )?);
         }
         let d0 = t0.elapsed().as_secs_f64();
         rows.push(ThroughputRow {
@@ -337,7 +351,14 @@ fn measure_throughput() -> Result<Vec<ThroughputRow>, Box<dyn std::error::Error>
 
         let t1 = Instant::now();
         for _ in 0..iters {
-            let _ = seal_payload(&key, &nonce24, aad, &FAST_RECIPE, &registry, &payload)?;
+            let _ = black_box(seal_payload(
+                black_box(&key),
+                black_box(&nonce24),
+                black_box(aad),
+                &FAST_RECIPE,
+                &registry,
+                black_box(&payload),
+            )?);
         }
         let d1 = t1.elapsed().as_secs_f64();
         rows.push(ThroughputRow {
@@ -349,9 +370,10 @@ fn measure_throughput() -> Result<Vec<ThroughputRow>, Box<dyn std::error::Error>
 
         let t2 = Instant::now();
         for _ in 0..iters {
-            let _ = aes
-                .encrypt(aes_nonce, payload.as_slice())
-                .map_err(|_| "AES-256-GCM encrypt failed")?;
+            let _ = black_box(
+                aes.encrypt(aes_nonce, black_box(payload.as_slice()))
+                    .map_err(|_| "AES-256-GCM encrypt failed")?,
+            );
         }
         let d2 = t2.elapsed().as_secs_f64();
         rows.push(ThroughputRow {
@@ -363,9 +385,11 @@ fn measure_throughput() -> Result<Vec<ThroughputRow>, Box<dyn std::error::Error>
 
         let t3 = Instant::now();
         for _ in 0..iters {
-            let _ = chacha
-                .encrypt(chacha_nonce, payload.as_slice())
-                .map_err(|_| "ChaCha20-Poly1305 encrypt failed")?;
+            let _ = black_box(
+                chacha
+                    .encrypt(chacha_nonce, black_box(payload.as_slice()))
+                    .map_err(|_| "ChaCha20-Poly1305 encrypt failed")?,
+            );
         }
         let d3 = t3.elapsed().as_secs_f64();
         rows.push(ThroughputRow {
@@ -528,6 +552,10 @@ fn format_markdown_report(s: &BenchmarkSummary) -> String {
             r.algorithm, r.keygen_ms, r.encaps_ms, r.decaps_ms, r.public_key_bytes, r.capsule_bytes
         );
     }
+    let _ = writeln!(
+        md,
+        "\n> **Note on `LattesFp`:** `LattesFp` evaluates genus-1 Lattès rational dynamics over $\\mathbb{{P}}^1(\\mathbb{{F}}_{{p_2}})$ ($p_2 = 2^{{256}} - 189$, $A = 61370$, $A_{{24}} = 15343$) directly from the projective $(X:Z)$ ladder without external ECC libraries. For the algebraic correspondence between genus-1 Lattès rational maps and elliptic torus quotients, see J. Milnor, *\"On Lattès Maps\"*, in *Dynamics on the Riemann Sphere* (European Mathematical Society, 2006), pp. 9–43 (arXiv:math/0402147)."
+    );
 
     let _ = writeln!(md, "\n## 2. Symmetric AEAD Throughput\n");
     let _ = writeln!(md, "| Cipher | Payload (B) | Throughput (MiB/s) | Latency (ms) |");
@@ -638,5 +666,99 @@ fn format_markdown_report(s: &BenchmarkSummary) -> String {
         );
     }
 
+    let cheb_pts: Vec<(f64, f64)> = s
+        .attack_3_scaling
+        .iter()
+        .filter(|p| p.chebyshev_solved && p.chebyshev_ops > 0)
+        .map(|p| (f64::from(p.bit_size), (p.chebyshev_ops as f64).log2()))
+        .collect();
+    let lattes_pts: Vec<(f64, f64)> = s
+        .attack_3_scaling
+        .iter()
+        .filter(|p| p.lattes_solved && p.lattes_ops > 0)
+        .map(|p| (f64::from(p.bit_size), (p.lattes_ops as f64).log2()))
+        .collect();
+    let ecc_pts: Vec<(f64, f64)> = s
+        .attack_3_scaling
+        .iter()
+        .filter(|p| p.ecc_solved && p.ecc_ops > 0)
+        .map(|p| (f64::from(p.bit_size), (p.ecc_ops as f64).log2()))
+        .collect();
+    let rsa_pts: Vec<(f64, f64)> = s
+        .attack_3_scaling
+        .iter()
+        .filter(|p| p.rsa_solved && p.rsa_ops > 0)
+        .map(|p| (f64::from(p.bit_size), (p.rsa_ops as f64).log2()))
+        .collect();
+
+    let _ = writeln!(
+        md,
+        "\n#### Attack 3 Fitted `log2(ops)` vs Bit-Length Slope & Full-Size Extrapolation\n"
+    );
+    let _ = writeln!(
+        md,
+        "| Algorithm | Fitted Slope (`log2(ops)/bit`) | Intercept | Full Key Size (bits) | Generic Extrapolation (`log2(ops)`) | Best-Known Asymptotic |"
+    );
+    let _ = writeln!(md, "|---|---:|---:|---:|---:|---|");
+    for (name, pts, full_bits, asymptotic) in [
+        ("ChebyshevFp", cheb_pts, 3072.0, "GNFS (~128-bit at 3072b)"),
+        ("LattesFp", lattes_pts, 256.0, "Pollard-rho (~128-bit at 256b)"),
+        ("ECC", ecc_pts, 256.0, "Pollard-rho (~128-bit at 256b)"),
+        ("RSA", rsa_pts, 2048.0, "GNFS (~112-bit at 2048b / ~128-bit at 3072b)"),
+    ] {
+        if let Some((slope, intercept)) = fit_log2_slope(&pts) {
+            let extrap = slope * full_bits + intercept;
+            let _ = writeln!(
+                md,
+                "| {} | {:.4} | {:.2} | {:.0} | 2^{:.1} | {} |",
+                name, slope, intercept, full_bits, extrap, asymptotic
+            );
+        } else {
+            let _ = writeln!(
+                md,
+                "| {} | n/a | n/a | {:.0} | n/a | {} |",
+                name, full_bits, asymptotic
+            );
+        }
+    }
+
+    let _ = writeln!(md, "\n### Attack 5: Reduced-Bit Key-Search Scaling (`CNN v2`)\n");
+    let _ = writeln!(
+        md,
+        "| Key Bits | Trials | All Recovered | Mean Attempts | Expected Mean (`2^(k-1)`) |"
+    );
+    let _ = writeln!(md, "|---:|---:|---|---:|---:|");
+    for bf in &s.attack_5_malleability.brute_force {
+        let _ = writeln!(
+            md,
+            "| {} | {} | {} | {:.1} | {:.1} |",
+            bf.key_bits,
+            bf.trials,
+            bf.all_recovered,
+            bf.mean_attempts,
+            bf.expected_mean_attempts
+        );
+    }
+
     md
+}
+
+/// Ordinary least squares fit of `y = slope * x + intercept` over `(bit_size, log2(ops))`.
+fn fit_log2_slope(points: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let n = points.len() as f64;
+    if points.len() < 2 {
+        return None;
+    }
+    let mean_x = points.iter().map(|&(x, _)| x).sum::<f64>() / n;
+    let mean_y = points.iter().map(|&(_, y)| y).sum::<f64>() / n;
+    let (num, den) = points.iter().fold((0.0, 0.0), |(num, den), &(x, y)| {
+        let dx = x - mean_x;
+        (num + dx * (y - mean_y), den + dx * dx)
+    });
+    if den <= 0.0 {
+        return None;
+    }
+    let slope = num / den;
+    let intercept = mean_y - slope * mean_x;
+    Some((slope, intercept))
 }

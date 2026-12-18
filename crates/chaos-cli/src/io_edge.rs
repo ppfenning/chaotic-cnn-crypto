@@ -48,16 +48,16 @@ fn write_secret_file(path: &Path, contents: &str) -> Result<(), CliError> {
     }
 
     let mut file = opts.open(path).map_err(io_err)?;
-    file.write_all(contents.as_bytes()).map_err(io_err)?;
-    file.flush().map_err(io_err)?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let perms = fs::Permissions::from_mode(0o600);
-        fs::set_permissions(path, perms).map_err(io_err)?;
+        file.set_permissions(perms).map_err(io_err)?;
     }
 
+    file.write_all(contents.as_bytes()).map_err(io_err)?;
+    file.flush().map_err(io_err)?;
     Ok(())
 }
 
@@ -145,18 +145,19 @@ impl Drop for AtomicOutput {
     }
 }
 
-/// Read up to `buf.len()` bytes, looping over short reads until full or EOF.
+/// Read up to `buf.len()` bytes, looping over short reads and `EINTR` until full or EOF.
 fn read_full<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize, CliError> {
     let mut total = 0usize;
     while total < buf.len() {
         let Some(slice) = buf.get_mut(total..) else {
             break;
         };
-        let n = reader.read(slice).map_err(io_err)?;
-        if n == 0 {
-            break;
+        match reader.read(slice) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(io_err(err)),
         }
-        total += n;
     }
     Ok(total)
 }
@@ -317,7 +318,7 @@ fn stream_decrypt<R: Read, W: Write>(
 
         if is_final {
             let mut trailing = [0u8; 1];
-            let extra = reader.read(&mut trailing).map_err(io_err)?;
+            let extra = read_full(reader, &mut trailing)?;
             if extra > 0 {
                 return Err(CliError::Core(CoreError::TrailingBytes));
             }
@@ -358,12 +359,12 @@ pub fn run_encrypt(
         EncryptKeySource::RecipientPath(path) => {
             let pem = fs::read_to_string(path).map_err(io_err)?;
             let pk = decode_public_key(&pem)?;
-            prepare_encrypt_header(EncryptKey::Recipient(&pk), recipe, nonce, *eph_seed)?
+            prepare_encrypt_header(EncryptKey::Recipient(&pk), recipe, nonce, &eph_seed)?
         }
         EncryptKeySource::SymmetricPath(path) => {
             let pem = Zeroizing::new(fs::read_to_string(path).map_err(io_err)?);
             let sym = Zeroizing::new(decode_symmetric_key(&pem)?);
-            prepare_encrypt_header(EncryptKey::Symmetric(&sym), recipe, nonce, *eph_seed)?
+            prepare_encrypt_header(EncryptKey::Symmetric(&sym), recipe, nonce, &eph_seed)?
         }
     };
 

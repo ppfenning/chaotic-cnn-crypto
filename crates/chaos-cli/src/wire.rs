@@ -266,7 +266,7 @@ pub fn prepare_encrypt_header(
     key: EncryptKey<'_>,
     recipe: &[u8],
     nonce: [u8; NONCE_LEN],
-    eph_seed: [u8; 64],
+    eph_seed: &[u8; 64],
 ) -> Result<(WireHeader, Zeroizing<[u8; 32]>), CliError> {
     if recipe.is_empty() || recipe.len() > MAX_RECIPE_LEN {
         return Err(CliError::InvalidRecipe);
@@ -283,7 +283,7 @@ pub fn prepare_encrypt_header(
         )),
         EncryptKey::Recipient(pk) => {
             let mode = WireMode::from_public_key(pk);
-            let (capsule, shared_secret) = encaps_with_seed(pk, &eph_seed)?;
+            let (capsule, shared_secret) = encaps_with_seed(pk, eph_seed)?;
             Ok((
                 WireHeader {
                     mode,
@@ -331,7 +331,7 @@ pub fn encrypt_bytes_with_entropy(
     recipe: &[u8],
     registry: &MapRegistry,
     nonce: [u8; NONCE_LEN],
-    eph_seed: [u8; 64],
+    eph_seed: &[u8; 64],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, CliError> {
     let (header, payload_key) = prepare_encrypt_header(key, recipe, nonce, eph_seed)?;

@@ -90,6 +90,16 @@ fn cheb_validate_element_rejects_boundary_and_quadratic_twist_elements() {
     // Generator x = T_2(2) = 7 must be accepted.
     assert_eq!(cheb_validate_element(&u64_to_be384(7)), Ok(()));
 
+    // Order-2q coset element y = p - 7 has ((p - 7)^2 - 1)^q mod p == 1 (passes Euler's criterion),
+    // but T_q(p - 7) == p - 1 != 1 mod p, so it must be rejected.
+    let mut p_minus_7 = p_bytes;
+    p_minus_7[CHEB_ELEM_LEN - 1] -= 7; // p ends in 0xFF, so p - 7 ends in 0xF8
+    assert_eq!(
+        cheb_validate_element(&p_minus_7),
+        Err(KemError::InvalidPublicElement),
+        "order-2q coset element p - 7 must be rejected"
+    );
+
     // Boundary elements: 0, 1, p - 1, p, and all-0xFF (> p) must be rejected.
     let zero = u64_to_be384(0);
     let one = u64_to_be384(1);

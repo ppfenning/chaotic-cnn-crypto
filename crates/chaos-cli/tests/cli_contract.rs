@@ -54,7 +54,7 @@ fn pure_wire_roundtrip_all_four_modes_and_custom_recipe() {
         &recipe,
         &registry,
         nonce,
-        eph_seed,
+        &eph_seed,
         payload,
     )
     .expect("symmetric encrypt");
@@ -86,7 +86,7 @@ fn pure_wire_roundtrip_all_four_modes_and_custom_recipe() {
             &recipe,
             &registry,
             nonce,
-            eph_seed,
+            &eph_seed,
             payload,
         )
         .expect("asymmetric encrypt");
@@ -123,7 +123,7 @@ fn pure_wire_mode_mismatch_returns_typed_error() {
         &recipe,
         &registry,
         nonce,
-        eph_seed,
+        &eph_seed,
         b"mode mismatch test",
     )
     .expect("hybrid encrypt");
@@ -146,7 +146,7 @@ fn pure_wire_mode_mismatch_returns_typed_error() {
         &recipe,
         &registry,
         nonce,
-        eph_seed,
+        &eph_seed,
         b"symmetric payload",
     )
     .expect("symmetric encrypt");
