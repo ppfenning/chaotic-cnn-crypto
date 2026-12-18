@@ -72,10 +72,12 @@ const fn mul_q60(a: i128, b: i128) -> i128 {
     (a * b) >> POLY_SHIFT
 }
 
-/// Pure, branchless, constant-time 128-bit binary shift-subtract division and remainder.
+/// Pure, division-free, source-level branchless 128-bit binary shift-subtract division and remainder.
 ///
 /// Executes a fixed 128 iterations using bitwise masks with zero `/` or `%` operators.
 /// Returns `(0, num)` when `den == 0` without panicking.
+/// Note: without `unsafe` inline assembly or opaque compiler barriers, LLVM's
+/// `X86CmovConverter` may still lower 128-bit `const fn` masks to conditional branches on x86_64.
 #[inline]
 const fn ct_udivrem_u128(num: u128, den: u128) -> (u128, u128) {
     let mut quot: u128 = 0;
@@ -102,7 +104,7 @@ const fn ct_udivrem_u128(num: u128, den: u128) -> (u128, u128) {
     (final_quot, final_rem)
 }
 
-/// Branchless constant-time Euclidean remainder of signed `val` modulo positive `modulus`.
+/// Division-free, source-level branchless Euclidean remainder of signed `val` modulo positive `modulus`.
 #[inline]
 const fn ct_rem_euclid_i128(val: i128, modulus: u128) -> i128 {
     let is_neg = ((val >> 127) as u128) & 1;

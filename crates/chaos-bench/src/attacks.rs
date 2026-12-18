@@ -1123,16 +1123,19 @@ fn eval_cnn_reduced_rounds(
     in_hi: u64,
     rounds: usize,
 ) -> (u64, u64) {
+    // Pre-instantiate neurons from `base_state` BEFORE absorbing chosen input words
+    // so reduced-round diffusion mirrors `CnnSponge::absorb_block` rather than
+    // pre-mixing input bits through `derive_map_seed`.
+    let Ok(mut neurons) = registry.instantiate_recipe(&DEFAULT_RECIPE, base_state) else {
+        return (base_state[0] ^ in_lo, base_state[1] ^ in_hi);
+    };
+
     let mut state = *base_state;
     state[0] ^= in_lo;
     state[1] ^= in_hi;
     if rounds == 0 {
         return (state[0], state[1]);
     }
-
-    let Ok(mut neurons) = registry.instantiate_recipe(&DEFAULT_RECIPE, &state) else {
-        return (state[0], state[1]);
-    };
     let mut refractory = vec![0u64; neurons.len()];
 
     // FP bend: localized reduced-round CNN permutation loop mirroring `CnnSponge::cnn_permute`.
@@ -1368,8 +1371,8 @@ fn trim_top_outliers(samples: &[f64]) -> Vec<f64> {
     sorted
 }
 
-/// Attack 7: Run Welch's two-sample t-test on constant-time `Fp64::div_pos` comparing
-/// sparse powers-of-two against dense random bit-patterns, and verify `LattesFp`
+/// Attack 7: Run Welch's two-sample t-test on the division-free `Fp64::div_pos` implementation
+/// comparing sparse powers-of-two against dense random bit-patterns, and verify `LattesFp`
 /// projective blinding invariance across 16 distinct `blind_seed`s.
 pub fn attack_timing_side_channel_audit(samples: usize) -> TimingAuditReport {
     const BATCH: usize = 64;

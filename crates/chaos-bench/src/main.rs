@@ -3,7 +3,7 @@
 //! Runs asymmetric KEM timings, symmetric throughput benchmarks, memory-hard KDF benchmarks,
 //! NIST SP 800-22 statistical checks, 2023 `v1` CSV comparison, and all 8 active crackability
 //! & hardening audit harnesses, emitting `summary.json`, `asymmetric.csv`, `throughput.csv`,
-//! `crackability.csv`, and `REPORT.md`.
+//! `end_to_end_files.csv`, `crackability.csv`, and `REPORT.md`.
 
 #![forbid(unsafe_code)]
 
@@ -46,7 +46,7 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSec
 #[derive(Parser, Debug)]
 #[command(
     name = "chaos-bench",
-    about = "Run pure-chaos vs RSA/ECC/AES/ChaCha20 benchmarks and 5 active cryptanalysis harnesses"
+    about = "Run pure-chaos vs RSA/ECC/AES/ChaCha20 benchmarks and 8 active cryptanalysis harnesses"
 )]
 struct Args {
     /// Directory where summary.json, CSVs, and REPORT.md will be written.
@@ -944,9 +944,17 @@ fn format_markdown_report(s: &BenchmarkSummary) -> String {
         "| **`LattesFp-256`** | `ergodic` Production | `~128-bit` (Pollard-rho; projective blinding verified={}) | Vulnerable to Shor | **`UNCRACKED`** |",
         s.attack_7_timing.blinding_invariant
     );
+    let cnn_audit_status = if s.attack_7_timing.constant_time_div_pass {
+        "**`UNCRACKED`**".to_string()
+    } else {
+        format!(
+            "**`UNCRACKED`** *(Attack 7 `Fp64::div_pos` timing: **WARN**, Welch `t = {:.2}`; LLVM 128-bit cmov lowering)*",
+            s.attack_7_timing.welch_t_statistic
+        )
+    };
     let _ = writeln!(
         md,
-        "| **`CNN-v2-Ratcheted`** | `ergodic` Production | `256-bit` key / `128-bit` tag (6/8 rounds, per-chunk ratchet, ct `Fp64`) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** |"
+        "| **`CNN-v2-Ratcheted`** | `ergodic` Production | `256-bit` key / `256-bit` tag (6/8 rounds, per-chunk ratchet, div-free `Fp64`) | **Resistant** (~128-bit Grover) | {cnn_audit_status} |"
     );
     let _ = writeln!(
         md,

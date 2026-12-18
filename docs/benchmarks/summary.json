@@ -2,73 +2,73 @@
   "asymmetric": [
     {
       "algorithm": "ChebyshevFp",
-      "keygen_ms": 24.584406333333334,
-      "encaps_ms": 62.92443133333334,
-      "decaps_ms": 38.92640766666667,
+      "keygen_ms": 26.46499833333333,
+      "encaps_ms": 62.88564233333333,
+      "decaps_ms": 38.825366333333335,
       "public_key_bytes": 384,
       "capsule_bytes": 384
     },
     {
       "algorithm": "LattesFp",
-      "keygen_ms": 1.5097075,
-      "encaps_ms": 3.1270508500000003,
-      "decaps_ms": 1.629486,
+      "keygen_ms": 1.51325295,
+      "encaps_ms": 3.1607506499999998,
+      "decaps_ms": 1.6400244000000002,
       "public_key_bytes": 32,
       "capsule_bytes": 32
     },
     {
       "algorithm": "HybridChaos",
-      "keygen_ms": 25.72425033333333,
-      "encaps_ms": 67.368517,
-      "decaps_ms": 41.68608033333333,
+      "keygen_ms": 25.758315999999997,
+      "encaps_ms": 67.81783566666667,
+      "decaps_ms": 42.140779333333334,
       "public_key_bytes": 416,
       "capsule_bytes": 416
     },
     {
       "algorithm": "CnnLwe",
-      "keygen_ms": 13.217855600000002,
-      "encaps_ms": 12.865452199999998,
-      "decaps_ms": 12.934244000000001,
+      "keygen_ms": 13.3110772,
+      "encaps_ms": 13.0134584,
+      "decaps_ms": 13.1724906,
       "public_key_bytes": 1184,
       "capsule_bytes": 1536
     },
     {
       "algorithm": "PqHybridChaos",
-      "keygen_ms": 39.931629666666666,
-      "encaps_ms": 84.56370466666667,
-      "decaps_ms": 57.90399433333332,
+      "keygen_ms": 40.39815566666667,
+      "encaps_ms": 84.790585,
+      "decaps_ms": 58.035272,
       "public_key_bytes": 1600,
       "capsule_bytes": 1952
     },
     {
       "algorithm": "ECC-P256",
-      "keygen_ms": 0.0909987,
-      "encaps_ms": 0.18138094999999999,
-      "decaps_ms": 0.09070465,
+      "keygen_ms": 0.09222644999999999,
+      "encaps_ms": 0.18219285000000002,
+      "decaps_ms": 0.09115235,
       "public_key_bytes": 33,
       "capsule_bytes": 33
     },
     {
       "algorithm": "ECC-X25519",
-      "keygen_ms": 0.00964398,
-      "encaps_ms": 0.03953128,
-      "decaps_ms": 0.029887300000000002,
+      "keygen_ms": 0.00962376,
+      "encaps_ms": 0.039731520000000006,
+      "decaps_ms": 0.030107760000000004,
       "public_key_bytes": 32,
       "capsule_bytes": 32
     },
     {
       "algorithm": "RSA-2048",
-      "keygen_ms": 85.615549,
-      "encaps_ms": 0.10059879999999999,
-      "decaps_ms": 0.8335644,
+      "keygen_ms": 93.920716,
+      "encaps_ms": 0.11535,
+      "decaps_ms": 0.9578375999999998,
       "public_key_bytes": 256,
       "capsule_bytes": 256
     },
     {
       "algorithm": "RSA-3072",
-      "keygen_ms": 1068.541208,
-      "encaps_ms": 0.231405,
-      "decaps_ms": 2.6058866,
+      "keygen_ms": 1173.258095,
+      "encaps_ms": 0.23485360000000002,
+      "decaps_ms": 2.7506844,
       "public_key_bytes": 384,
       "capsule_bytes": 384
     }
@@ -77,122 +77,122 @@
     {
       "cipher": "CNN-v2-6map",
       "size_bytes": 1024,
-      "mib_per_sec": 0.6377030696349255,
-      "elapsed_ms": 1.53137494
+      "mib_per_sec": 0.6383592723538718,
+      "elapsed_ms": 1.5298007599999999
     },
     {
       "cipher": "CNN-v2-2map",
       "size_bytes": 1024,
-      "mib_per_sec": 1.9116034439154024,
-      "elapsed_ms": 0.5108604
+      "mib_per_sec": 1.9155239543644493,
+      "elapsed_ms": 0.50981482
     },
     {
       "cipher": "AES-256-GCM",
       "size_bytes": 1024,
-      "mib_per_sec": 1642.9382570659488,
-      "elapsed_ms": 0.0005944
+      "mib_per_sec": 1650.8257826763136,
+      "elapsed_ms": 0.00059156
     },
     {
       "cipher": "ChaCha20-Poly1305",
       "size_bytes": 1024,
-      "mib_per_sec": 521.9970387316791,
-      "elapsed_ms": 0.00187082
+      "mib_per_sec": 523.0650776647027,
+      "elapsed_ms": 0.001867
     },
     {
       "cipher": "CNN-v2-6map",
       "size_bytes": 65536,
-      "mib_per_sec": 0.8586587519487089,
-      "elapsed_ms": 72.787938
+      "mib_per_sec": 0.8480709646895016,
+      "elapsed_ms": 73.6966629
     },
     {
       "cipher": "CNN-v2-2map",
       "size_bytes": 65536,
-      "mib_per_sec": 2.5679013197841822,
-      "elapsed_ms": 24.338941499999997
+      "mib_per_sec": 2.563431770535172,
+      "elapsed_ms": 24.3813784
     },
     {
       "cipher": "AES-256-GCM",
       "size_bytes": 65536,
-      "mib_per_sec": 1872.9678299045536,
-      "elapsed_ms": 0.0333695
+      "mib_per_sec": 1809.7424953598202,
+      "elapsed_ms": 0.034535300000000005
     },
     {
       "cipher": "ChaCha20-Poly1305",
       "size_bytes": 65536,
-      "mib_per_sec": 1718.014689712803,
-      "elapsed_ms": 0.0363792
+      "mib_per_sec": 1694.4327716853504,
+      "elapsed_ms": 0.0368855
     },
     {
       "cipher": "CNN-v2-6map",
       "size_bytes": 1048576,
-      "mib_per_sec": 0.8575774608610276,
-      "elapsed_ms": 1166.0754225
+      "mib_per_sec": 0.8521467861509566,
+      "elapsed_ms": 1173.5067434999999
     },
     {
       "cipher": "CNN-v2-2map",
       "size_bytes": 1048576,
-      "mib_per_sec": 2.5571881306609288,
-      "elapsed_ms": 391.054529
+      "mib_per_sec": 2.5580903368574957,
+      "elapsed_ms": 390.91660900000005
     },
     {
       "cipher": "AES-256-GCM",
       "size_bytes": 1048576,
-      "mib_per_sec": 1781.9959602151582,
-      "elapsed_ms": 0.5611685
+      "mib_per_sec": 1782.3961642834543,
+      "elapsed_ms": 0.5610425
     },
     {
       "cipher": "ChaCha20-Poly1305",
       "size_bytes": 1048576,
-      "mib_per_sec": 1765.4915260820478,
-      "elapsed_ms": 0.5664144999999999
+      "mib_per_sec": 1780.4587530022986,
+      "elapsed_ms": 0.561653
     },
     {
       "cipher": "CNN-v2-6map",
       "size_bytes": 10485760,
-      "mib_per_sec": 0.847011523161406,
-      "elapsed_ms": 11806.214823
+      "mib_per_sec": 0.8513751238341294,
+      "elapsed_ms": 11745.703768
     },
     {
       "cipher": "CNN-v2-2map",
       "size_bytes": 10485760,
-      "mib_per_sec": 2.5595942844025172,
-      "elapsed_ms": 3906.869171
+      "mib_per_sec": 2.5568448825425194,
+      "elapsed_ms": 3911.070268
     },
     {
       "cipher": "AES-256-GCM",
       "size_bytes": 10485760,
-      "mib_per_sec": 1650.3711767295024,
-      "elapsed_ms": 6.0592429999999995
+      "mib_per_sec": 1674.2765325532096,
+      "elapsed_ms": 5.972729
     },
     {
       "cipher": "ChaCha20-Poly1305",
       "size_bytes": 10485760,
-      "mib_per_sec": 1698.6072779206872,
-      "elapsed_ms": 5.887176
+      "mib_per_sec": 1714.015487501142,
+      "elapsed_ms": 5.834253
     },
     {
       "cipher": "CNN-v2-6map",
       "size_bytes": 67108864,
-      "mib_per_sec": 0.8573186378103917,
-      "elapsed_ms": 74651.357357
+      "mib_per_sec": 0.8524227304556654,
+      "elapsed_ms": 75080.118952
     },
     {
       "cipher": "CNN-v2-2map",
       "size_bytes": 67108864,
-      "mib_per_sec": 2.559223944718655,
-      "elapsed_ms": 25007.580963
+      "mib_per_sec": 2.557285129641517,
+      "elapsed_ms": 25026.540552
     },
     {
       "cipher": "AES-256-GCM",
       "size_bytes": 67108864,
-      "mib_per_sec": 1372.6929294710587,
-      "elapsed_ms": 46.623683
+      "mib_per_sec": 1503.875828732511,
+      "elapsed_ms": 42.556705
     },
     {
       "cipher": "ChaCha20-Poly1305",
       "size_bytes": 67108864,
-      "mib_per_sec": 1364.5321964676482,
-      "elapsed_ms": 46.902521
+      "mib_per_sec": 1491.4083924066992,
+      "elapsed_ms": 42.912458
     }
   ],
   "kdf_memhard": [
@@ -201,183 +201,183 @@
       "m_cost_mib": 1,
       "m_cost_kib": 1024,
       "t_cost": 2,
-      "elapsed_ms": 1.6795713333333333
+      "elapsed_ms": 1.7392806666666667
     },
     {
       "label": "16 MiB",
       "m_cost_mib": 16,
       "m_cost_kib": 16384,
       "t_cost": 2,
-      "elapsed_ms": 23.176996
+      "elapsed_ms": 23.647896000000003
     },
     {
       "label": "64 MiB",
       "m_cost_mib": 64,
       "m_cost_kib": 65536,
       "t_cost": 2,
-      "elapsed_ms": 235.039951
+      "elapsed_ms": 235.163383
     }
   ],
   "end_to_end_files": [
     {
       "algorithm": "PqHybridChaos + CNN-v2-6map",
       "size_bytes": 1024,
-      "encrypt_ms": 86.09187299999999,
-      "decrypt_ms": 59.280671,
-      "effective_enc_mib_per_sec": 0.011343260007829079,
-      "kem_share_pct": 98.23526780512722
+      "encrypt_ms": 86.32143,
+      "decrypt_ms": 59.515963,
+      "effective_enc_mib_per_sec": 0.011313094558326941,
+      "kem_share_pct": 98.21153681073172
     },
     {
       "algorithm": "LattesFp + CNN-v2-2map",
       "size_bytes": 1024,
-      "encrypt_ms": 3.677339,
-      "decrypt_ms": 2.136037,
-      "effective_enc_mib_per_sec": 0.26556227206683963,
-      "kem_share_pct": 86.14166384986535
+      "encrypt_ms": 3.707506,
+      "decrypt_ms": 2.167747,
+      "effective_enc_mib_per_sec": 0.2634014617912958,
+      "kem_share_pct": 86.21650241429145
     },
     {
       "algorithm": "RSA-3072-OAEP + AES-256-GCM",
       "size_bytes": 1024,
-      "encrypt_ms": 0.21145699999999998,
-      "decrypt_ms": 2.464424,
-      "effective_enc_mib_per_sec": 4.618255721021296,
-      "kem_share_pct": 98.78036669393778
+      "encrypt_ms": 0.233891,
+      "decrypt_ms": 2.637934,
+      "effective_enc_mib_per_sec": 4.175288916632106,
+      "kem_share_pct": 99.1201029539401
     },
     {
       "algorithm": "ECC-X25519 + ChaCha20-Poly1305",
       "size_bytes": 1024,
-      "encrypt_ms": 0.047559000000000004,
-      "decrypt_ms": 0.036216,
-      "effective_enc_mib_per_sec": 20.533705502638828,
-      "kem_share_pct": 89.3458651359364
+      "encrypt_ms": 0.047907,
+      "decrypt_ms": 0.035378,
+      "effective_enc_mib_per_sec": 20.384547143423717,
+      "kem_share_pct": 90.67359676038994
     },
     {
       "algorithm": "PqHybridChaos + CNN-v2-6map",
       "size_bytes": 65536,
-      "encrypt_ms": 157.504569,
-      "decrypt_ms": 130.60756600000002,
-      "effective_enc_mib_per_sec": 0.39681388544353907,
-      "kem_share_pct": 53.728948015469946
+      "encrypt_ms": 157.631061,
+      "decrypt_ms": 130.900227,
+      "effective_enc_mib_per_sec": 0.39649545973683453,
+      "kem_share_pct": 53.57729400806355
     },
     {
       "algorithm": "LattesFp + CNN-v2-2map",
       "size_bytes": 65536,
-      "encrypt_ms": 27.509541,
-      "decrypt_ms": 26.028391000000003,
-      "effective_enc_mib_per_sec": 2.2719390338064893,
-      "kem_share_pct": 11.556157916266216
+      "encrypt_ms": 27.541274,
+      "decrypt_ms": 26.035348,
+      "effective_enc_mib_per_sec": 2.2693213102632797,
+      "kem_share_pct": 11.526921376258773
     },
     {
       "algorithm": "RSA-3072-OAEP + AES-256-GCM",
       "size_bytes": 65536,
-      "encrypt_ms": 0.24051899999999998,
-      "decrypt_ms": 2.479956,
-      "effective_enc_mib_per_sec": 259.85473081128725,
-      "kem_share_pct": 85.90173749267211
+      "encrypt_ms": 0.277983,
+      "decrypt_ms": 2.660098,
+      "effective_enc_mib_per_sec": 224.83389272005843,
+      "kem_share_pct": 87.72694733131164
     },
     {
       "algorithm": "ECC-X25519 + ChaCha20-Poly1305",
       "size_bytes": 65536,
-      "encrypt_ms": 0.082229,
-      "decrypt_ms": 0.075919,
-      "effective_enc_mib_per_sec": 760.0724805117416,
-      "kem_share_pct": 51.01728100791691
+      "encrypt_ms": 0.083454,
+      "decrypt_ms": 0.07615,
+      "effective_enc_mib_per_sec": 748.9155702542718,
+      "kem_share_pct": 51.47146931243559
     },
     {
       "algorithm": "PqHybridChaos + CNN-v2-6map",
       "size_bytes": 1048576,
-      "encrypt_ms": 1249.687939,
-      "decrypt_ms": 1222.361616,
-      "effective_enc_mib_per_sec": 0.8001997689120692,
-      "kem_share_pct": 6.748283660918008
+      "encrypt_ms": 1255.908075,
+      "decrypt_ms": 1231.9313439999999,
+      "effective_enc_mib_per_sec": 0.7962366194675514,
+      "kem_share_pct": 6.721520681360376
     },
     {
       "algorithm": "LattesFp + CNN-v2-2map",
       "size_bytes": 1048576,
-      "encrypt_ms": 395.43949699999996,
-      "decrypt_ms": 391.66232499999995,
-      "effective_enc_mib_per_sec": 2.5288318632470848,
-      "kem_share_pct": 0.8086240813724281
+      "encrypt_ms": 394.056484,
+      "decrypt_ms": 394.211025,
+      "effective_enc_mib_per_sec": 2.537707259246621,
+      "kem_share_pct": 0.8042560213271355
     },
     {
       "algorithm": "RSA-3072-OAEP + AES-256-GCM",
       "size_bytes": 1048576,
-      "encrypt_ms": 0.786274,
-      "decrypt_ms": 3.04094,
-      "effective_enc_mib_per_sec": 1271.8212735000775,
-      "kem_share_pct": 27.154147281990756
+      "encrypt_ms": 0.820318,
+      "decrypt_ms": 3.3041210000000003,
+      "effective_enc_mib_per_sec": 1219.0394456783833,
+      "kem_share_pct": 28.59951872322685
     },
     {
       "algorithm": "ECC-X25519 + ChaCha20-Poly1305",
       "size_bytes": 1048576,
-      "encrypt_ms": 0.606444,
-      "decrypt_ms": 0.631343,
-      "effective_enc_mib_per_sec": 1648.9568698841113,
-      "kem_share_pct": 7.110466918627277
+      "encrypt_ms": 0.6187290000000001,
+      "decrypt_ms": 0.63098,
+      "effective_enc_mib_per_sec": 1616.216469569068,
+      "kem_share_pct": 6.9081940558790675
     },
     {
       "algorithm": "PqHybridChaos + CNN-v2-6map",
       "size_bytes": 10485760,
-      "encrypt_ms": 11729.144566,
-      "decrypt_ms": 11730.796951,
-      "effective_enc_mib_per_sec": 0.8525770949219622,
-      "kem_share_pct": 0.7201737562759613
+      "encrypt_ms": 11984.318078999999,
+      "decrypt_ms": 11808.3748,
+      "effective_enc_mib_per_sec": 0.8344237806507239,
+      "kem_share_pct": 0.7042897596977242
     },
     {
       "algorithm": "LattesFp + CNN-v2-2map",
       "size_bytes": 10485760,
-      "encrypt_ms": 3904.988633,
-      "decrypt_ms": 3909.302124,
-      "effective_enc_mib_per_sec": 2.560826916496686,
-      "kem_share_pct": 0.08093475543799361
+      "encrypt_ms": 3909.302194,
+      "decrypt_ms": 3915.030713,
+      "effective_enc_mib_per_sec": 2.558001275866575,
+      "kem_share_pct": 0.08185481298711797
     },
     {
       "algorithm": "RSA-3072-OAEP + AES-256-GCM",
       "size_bytes": 10485760,
-      "encrypt_ms": 6.353921000000001,
-      "decrypt_ms": 8.904868,
-      "effective_enc_mib_per_sec": 1573.8313397349448,
-      "kem_share_pct": 3.4918123785297297
+      "encrypt_ms": 6.284096,
+      "decrypt_ms": 9.200840999999999,
+      "effective_enc_mib_per_sec": 1591.3187831630833,
+      "kem_share_pct": 3.995451374390207
     },
     {
       "algorithm": "ECC-X25519 + ChaCha20-Poly1305",
       "size_bytes": 10485760,
-      "encrypt_ms": 5.876367,
-      "decrypt_ms": 6.907171999999999,
-      "effective_enc_mib_per_sec": 1701.7316991944172,
-      "kem_share_pct": 0.7249717384908057
+      "encrypt_ms": 5.9720830000000005,
+      "decrypt_ms": 6.970115,
+      "effective_enc_mib_per_sec": 1674.4576389845886,
+      "kem_share_pct": 0.7420191581396308
     },
     {
       "algorithm": "PqHybridChaos + CNN-v2-6map",
       "size_bytes": 67108864,
-      "encrypt_ms": 74661.652355,
-      "decrypt_ms": 74808.774964,
-      "effective_enc_mib_per_sec": 0.8572004232600405,
-      "kem_share_pct": 0.1143378311453659
+      "encrypt_ms": 75199.706878,
+      "decrypt_ms": 75350.102707,
+      "effective_enc_mib_per_sec": 0.8510671471609615,
+      "kem_share_pct": 0.1124681897194243
     },
     {
       "algorithm": "LattesFp + CNN-v2-2map",
       "size_bytes": 67108864,
-      "encrypt_ms": 25010.778438999998,
-      "decrypt_ms": 25016.940515000002,
-      "effective_enc_mib_per_sec": 2.5588967634930957,
-      "kem_share_pct": 0.012657023081951586
+      "encrypt_ms": 25036.277850000002,
+      "decrypt_ms": 25080.424739000002,
+      "effective_enc_mib_per_sec": 2.556290531022366,
+      "kem_share_pct": 0.012695685113592073
     },
     {
       "algorithm": "RSA-3072-OAEP + AES-256-GCM",
       "size_bytes": 67108864,
-      "encrypt_ms": 49.541776000000006,
-      "decrypt_ms": 57.24342,
-      "effective_enc_mib_per_sec": 1291.8390329809733,
-      "kem_share_pct": 0.4582496194726648
+      "encrypt_ms": 52.06506,
+      "decrypt_ms": 58.01254,
+      "effective_enc_mib_per_sec": 1229.2312733337865,
+      "kem_share_pct": 0.5387298122771779
     },
     {
       "algorithm": "ECC-X25519 + ChaCha20-Poly1305",
       "size_bytes": 67108864,
-      "encrypt_ms": 52.178127999999994,
-      "decrypt_ms": 55.62268,
-      "effective_enc_mib_per_sec": 1226.5675763607312,
-      "kem_share_pct": 0.09337245675046066
+      "encrypt_ms": 51.592371,
+      "decrypt_ms": 53.872201000000004,
+      "effective_enc_mib_per_sec": 1240.493483038413,
+      "kem_share_pct": 0.08810604963280326
     }
   ],
   "v1_comparison": [
@@ -386,130 +386,130 @@
       "size_mb": 0.9999828338623047,
       "v1_python_sec": 0.3276651620864868,
       "v1_python_mb_per_sec": 3.051843618328763,
-      "projected_v2_6map_sec": 1.1660554054887342,
-      "projected_v2_2map_sec": 0.3910478161041088,
-      "speedup_6map": 0.28100308145233543,
-      "speedup_2map": 0.8379158470974618
+      "projected_v2_6map_sec": 1.1734865989216547,
+      "projected_v2_2map_sec": 0.3909098984716626,
+      "speedup_6map": 0.2792236079965347,
+      "speedup_2map": 0.8382114737118624
     },
     {
       "filename": "WAV_2MG.wav",
       "size_mb": 2.0069828033447266,
       "v1_python_sec": 0.1257688283920288,
       "v1_python_mb_per_sec": 15.957712487301254,
-      "projected_v2_6map_sec": 2.3402933203604364,
-      "projected_v2_2map_sec": 0.7848397148730717,
-      "speedup_6map": 0.05374062614196528,
-      "speedup_2map": 0.1602477881899348
+      "projected_v2_6map_sec": 2.355207853813571,
+      "projected_v2_2map_sec": 0.7845629118048344,
+      "speedup_6map": 0.053400309526135,
+      "speedup_2map": 0.16030432550361837
     },
     {
       "filename": "StarWars60.wav",
       "size_mb": 2.5234642028808594,
       "v1_python_sec": 0.3201554536819458,
       "v1_python_mb_per_sec": 7.881996617142625,
-      "projected_v2_6map_sec": 2.942549586537924,
-      "projected_v2_2map_sec": 0.986812105305935,
-      "speedup_6map": 0.10880205898539395,
-      "speedup_2map": 0.3244340558456061
+      "projected_v2_6map_sec": 2.9613022590615405,
+      "projected_v2_2map_sec": 0.9864640691230736,
+      "speedup_6map": 0.10811306164450958,
+      "speedup_2map": 0.32454852001507867
     },
     {
       "filename": "CantinaBand60.wav",
       "size_mb": 2.5234642028808594,
       "v1_python_sec": 0.321362042427063,
       "v1_python_mb_per_sec": 7.852402803462982,
-      "projected_v2_6map_sec": 2.942549586537924,
-      "projected_v2_2map_sec": 0.986812105305935,
-      "speedup_6map": 0.10921210772361652,
-      "speedup_2map": 0.3256567696111036
+      "projected_v2_6map_sec": 2.9613022590615405,
+      "projected_v2_2map_sec": 0.9864640691230736,
+      "speedup_6map": 0.10852051371780776,
+      "speedup_2map": 0.3257716651684443
     },
     {
       "filename": "WAV_5MG.wav",
       "size_mb": 5.044168472290039,
       "v1_python_sec": 0.32382922172546386,
       "v1_python_mb_per_sec": 15.57663155107845,
-      "projected_v2_6map_sec": 5.881880882486787,
-      "projected_v2_2map_sec": 1.9725449261280308,
-      "speedup_6map": 0.05505538588679355,
-      "speedup_2map": 0.16416823639151185
+      "projected_v2_6map_sec": 5.919365717582454,
+      "projected_v2_2map_sec": 1.9718492344123326,
+      "speedup_6map": 0.054706743454553765,
+      "speedup_2map": 0.16422615688565775
     },
     {
       "filename": "WAV_10MG.wav",
       "size_mb": 10.055669784545898,
       "v1_python_sec": 0.6906593561172485,
       "v1_python_mb_per_sec": 14.559521557887672,
-      "projected_v2_6map_sec": 11.725669392534844,
-      "projected_v2_2map_sec": 3.932315211375128,
-      "speedup_6map": 0.058901486388227633,
-      "speedup_2map": 0.17563682436223757
+      "projected_v2_6map_sec": 11.800396302573803,
+      "projected_v2_2map_sec": 3.9309283333984437,
+      "speedup_6map": 0.05852848823107811,
+      "speedup_2map": 0.17569879110976974
     },
     {
       "filename": "698630_5674468-lq.wav",
       "size_mb": 11.90192985534668,
       "v1_python_sec": 1.6946085453033448,
       "v1_python_mb_per_sec": 7.023409558704996,
-      "projected_v2_6map_sec": 13.878547884638744,
-      "projected_v2_2map_sec": 4.6543035737736345,
-      "speedup_6map": 0.1221027271288948,
-      "speedup_2map": 0.3640949754227964
+      "projected_v2_6map_sec": 13.966994945913308,
+      "projected_v2_2map_sec": 4.652662059607985,
+      "speedup_6map": 0.12132950229205754,
+      "speedup_2map": 0.36422343243345856
     },
     {
       "filename": "temple_of_love-sisters_of_mercy.wav",
       "size_mb": 20.509323120117188,
       "v1_python_sec": 2.9077480316162108,
       "v1_python_mb_per_sec": 7.053335741996018,
-      "projected_v2_6map_sec": 23.91541762247967,
-      "projected_v2_2map_sec": 8.020263692846237,
-      "speedup_6map": 0.12158466465093329,
-      "speedup_2map": 0.3625501782702991
+      "projected_v2_6map_sec": 24.06782898607798,
+      "projected_v2_2map_sec": 8.017435047001511,
+      "speedup_6map": 0.1208147204842695,
+      "speedup_2map": 0.36267809025826747
     },
     {
       "filename": "698692_7834424-lq.wav",
       "size_mb": 97.32063102722168,
       "v1_python_sec": 9.70367889404297,
       "v1_python_mb_per_sec": 10.029250976860563,
-      "projected_v2_6map_sec": 113.48319594303413,
-      "projected_v2_2map_sec": 38.05767352833296,
-      "speedup_6map": 0.08550762792152933,
-      "speedup_2map": 0.25497299215672836
+      "projected_v2_6map_sec": 114.20641679211997,
+      "projected_v2_2map_sec": 38.04425106690169,
+      "speedup_6map": 0.08496614434288517,
+      "speedup_2map": 0.2550629496419532
     },
     {
       "filename": "698329_5863633-lq.wav",
       "size_mb": 144.0389003753662,
       "v1_python_sec": 10.366541075706483,
       "v1_python_mb_per_sec": 13.894596020355799,
-      "projected_v2_6map_sec": 167.96022161164058,
-      "projected_v2_2map_sec": 56.32706434396676,
-      "speedup_6map": 0.06172021551433833,
-      "speedup_2map": 0.1840419201043779
+      "projected_v2_6map_sec": 169.03062091681693,
+      "projected_v2_2map_sec": 56.30719849882699,
+      "speedup_6map": 0.061329367539908926,
+      "speedup_2map": 0.1841068522690299
     },
     {
       "filename": "698288_5863633-lq.wav",
       "size_mb": 166.24152946472168,
       "v1_python_sec": 11.928342390060426,
       "v1_python_mb_per_sec": 13.936683239680175,
-      "projected_v2_6map_sec": 193.85016170762154,
-      "projected_v2_2map_sec": 65.00950300506636,
-      "speedup_6map": 0.06153382739010345,
-      "speedup_2map": 0.18348613415996762
+      "projected_v2_6map_sec": 195.08555587660484,
+      "projected_v2_2map_sec": 64.98657497332259,
+      "speedup_6map": 0.06114415973269348,
+      "speedup_2map": 0.18355087023676947
     },
     {
       "filename": "698432_1089955-lq.wav",
       "size_mb": 226.09870719909668,
       "v1_python_sec": 32.337061166763306,
       "v1_python_mb_per_sec": 6.991937394468164,
-      "projected_v2_6map_sec": 263.64814552389043,
-      "projected_v2_2map_sec": 88.41692345125166,
-      "speedup_6map": 0.12265233689585382,
-      "speedup_2map": 0.36573384262337766
+      "projected_v2_6map_sec": 265.32835759477194,
+      "projected_v2_2map_sec": 88.38573991755477,
+      "speedup_6map": 0.1218756316132282,
+      "speedup_2map": 0.3658628778457583
     },
     {
       "filename": "rainfall_1_hour.wav",
       "size_mb": 302.8107433319092,
       "v1_python_sec": 43.63064527511597,
       "v1_python_mb_per_sec": 6.940322367971312,
-      "projected_v2_6map_sec": 353.1001654682951,
-      "projected_v2_2map_sec": 118.41551260979963,
-      "speedup_6map": 0.12356449965762922,
-      "speedup_2map": 0.368453797256165
+      "projected_v2_6map_sec": 355.35044930424306,
+      "projected_v2_2map_sec": 118.37374895207931,
+      "speedup_6map": 0.12278201803471027,
+      "speedup_2map": 0.368583792110688
     }
   ],
   "stats": {
@@ -554,76 +554,76 @@
     {
       "bit_size": 20,
       "chebyshev_ops": 973,
-      "chebyshev_ms": 0.0457,
+      "chebyshev_ms": 0.04019,
       "chebyshev_solved": true,
       "lattes_ops": 932,
-      "lattes_ms": 0.155093,
+      "lattes_ms": 0.143445,
       "lattes_solved": true,
       "ecc_ops": 824,
-      "ecc_ms": 0.13191799999999998,
+      "ecc_ms": 0.124397,
       "ecc_solved": true,
       "rsa_ops": 51,
-      "rsa_ms": 0.0027522,
+      "rsa_ms": 0.0027426000000000004,
       "rsa_solved": true
     },
     {
       "bit_size": 24,
       "chebyshev_ops": 2976,
-      "chebyshev_ms": 0.055617,
+      "chebyshev_ms": 0.055221,
       "chebyshev_solved": true,
       "lattes_ops": 3724,
-      "lattes_ms": 0.588695,
+      "lattes_ms": 0.5961989999999999,
       "lattes_solved": true,
       "ecc_ops": 3332,
-      "ecc_ms": 0.5413180000000001,
+      "ecc_ms": 0.538756,
       "ecc_solved": true,
       "rsa_ops": 119,
-      "rsa_ms": 0.0038374000000000004,
+      "rsa_ms": 0.0038779999999999995,
       "rsa_solved": true
     },
     {
       "bit_size": 28,
       "chebyshev_ops": 15570,
-      "chebyshev_ms": 0.272188,
+      "chebyshev_ms": 0.268167,
       "chebyshev_solved": true,
       "lattes_ops": 14249,
-      "lattes_ms": 2.477315,
+      "lattes_ms": 2.441609,
       "lattes_solved": true,
       "ecc_ops": 17486,
-      "ecc_ms": 3.126172,
+      "ecc_ms": 3.106125,
       "ecc_solved": true,
       "rsa_ops": 215,
-      "rsa_ms": 0.0058196,
+      "rsa_ms": 0.0058834,
       "rsa_solved": true
     },
     {
       "bit_size": 32,
       "chebyshev_ops": 47626,
-      "chebyshev_ms": 0.854458,
+      "chebyshev_ms": 0.8544769999999999,
       "chebyshev_solved": true,
       "lattes_ops": 59582,
-      "lattes_ms": 11.404686,
+      "lattes_ms": 11.280406999999999,
       "lattes_solved": true,
       "ecc_ops": 69945,
-      "ecc_ms": 13.684632,
+      "ecc_ms": 13.615053,
       "ecc_solved": true,
       "rsa_ops": 343,
-      "rsa_ms": 0.0081708,
+      "rsa_ms": 0.0080944,
       "rsa_solved": true
     },
     {
       "bit_size": 36,
       "chebyshev_ops": 190505,
-      "chebyshev_ms": 3.541385,
+      "chebyshev_ms": 3.499479,
       "chebyshev_solved": true,
       "lattes_ops": 215016,
-      "lattes_ms": 44.263912000000005,
+      "lattes_ms": 44.175668,
       "lattes_solved": true,
       "ecc_ops": 279779,
-      "ecc_ms": 59.29819,
+      "ecc_ms": 59.273174,
       "ecc_solved": true,
       "rsa_ops": 497,
-      "rsa_ms": 0.010760599999999999,
+      "rsa_ms": 0.0107112,
       "rsa_solved": true
     }
   ],
@@ -664,35 +664,35 @@
       },
       {
         "rounds": 1,
-        "diff_bit_flip_ratio": 0.499542236328125,
-        "max_linear_bias": 0.0400390625
+        "diff_bit_flip_ratio": 0.4997100830078125,
+        "max_linear_bias": 0.041015625
       },
       {
         "rounds": 2,
-        "diff_bit_flip_ratio": 0.5018081665039062,
-        "max_linear_bias": 0.052734375
+        "diff_bit_flip_ratio": 0.5021286010742188,
+        "max_linear_bias": 0.0390625
       },
       {
         "rounds": 4,
-        "diff_bit_flip_ratio": 0.49889373779296875,
-        "max_linear_bias": 0.0458984375
+        "diff_bit_flip_ratio": 0.5024642944335938,
+        "max_linear_bias": 0.044921875
       },
       {
         "rounds": 6,
-        "diff_bit_flip_ratio": 0.49864959716796875,
-        "max_linear_bias": 0.0380859375
+        "diff_bit_flip_ratio": 0.4998321533203125,
+        "max_linear_bias": 0.044921875
       }
     ],
-    "full_round_diff_ratio": 0.49864959716796875,
-    "full_round_max_linear_bias": 0.0380859375,
+    "full_round_diff_ratio": 0.4998321533203125,
+    "full_round_max_linear_bias": 0.044921875,
     "chunk_0_vs_chunk_1_corr": -0.00019987132285365658,
     "ratcheting_independent": true
   },
   "attack_7_timing": {
     "samples_per_class": 500,
-    "sparse_mean_ns": 177.02723684210525,
-    "dense_mean_ns": 255.1963157894737,
-    "welch_t_statistic": -141.2037604032484,
+    "sparse_mean_ns": 175.38069078947368,
+    "dense_mean_ns": 195.64003289473683,
+    "welch_t_statistic": -47.029232078247354,
     "constant_time_div_pass": false,
     "blinding_trials": 16,
     "distinct_blind_factors": 16,

@@ -19,7 +19,7 @@ A pure-chaos Rust cryptosystem workspace combining a hardened Q16.48 fixed-point
 2. **Hardened Symmetric Payload AEAD & Memory-Hard KDF (`chaos-core`):**
    - **Division-Free `Fp64`:** Runtime `Fp64::div_pos`, `fold_symmetric`, and `wrap_two_pi` eliminate CPU `/` and `%` (`idiv`) instructions via a fixed 128-iteration bitwise shift-subtract `const fn` loop.
    - **Hardened Diffusion & Per-Chunk Ratcheting:** `CnnSponge` runs `BLOCK_ROUNDS = 6` and `FRAME_ROUNDS = 8` across a caller-selected recipe of 1–16 chaotic maps (default 6-map `DEFAULT_RECIPE` or fast 2-map `FAST_RECIPE`). After every 64 KiB `STREAM` chunk, `AeadSession` ratchets forward to a fresh 32-byte subkey, 24-byte nonce, and freshly seeded sponge for forward security and cross-chunk independence (`corr = -0.0002` across identical zero chunks).
-   - **Memory-Hard Passphrase KDF (`cnn_kdf_memhard`):** Argon2i-style data-independent chaotic arena mixing (`DEFAULT_INTERACTIVE = 64 MiB, t_cost = 2`, ~235 ms; `16 MiB` ~23.2 ms; `1 MiB` ~1.7 ms) with full arena zeroization before return.
+   - **Memory-Hard Passphrase KDF (`cnn_kdf_memhard`):** Argon2i-style data-independent chaotic arena mixing (`DEFAULT_INTERACTIVE = 64 MiB, t_cost = 2`, ~235.2 ms; `16 MiB` ~23.7 ms; `1 MiB` ~1.7 ms) with full arena zeroization before return.
 3. **Triple-Rail Post-Quantum Pure-Chaos KEM (`chaos-kem`):**
    - **Rail 1 (`ChebyshevFp-3072`):** Constant-structure 3072-bit Montgomery ladder over RFC 3526 Group 15 safe prime $p = 2q + 1$, with strict prime-order-$q$ subgroup validation ($2 \le y \le p - 2$ and $T_q(y) \equiv 1 \pmod p$) rejecting both the $p + 1$ quadratic twist and the $p - x$ order-$2q$ coset.
    - **Rail 2 (`LattesFp-256`):** Constant-structure 256-bit projective $(X : Z)$ Lattès rational-map ladder over $p_2 = 2^{256} - 189$, $A = 61370$, $A_{24} = 15343$ (255-bit prime main order $n_2$, 254-bit prime twist order $n_1$, cofactor-clamped scalars), hardened with **projective coordinate blinding** (`lattes_eval_u256_blinded`) that randomizes every intermediate coordinate `(r*x : r)` while preserving identical affine outputs. Independently verifiable via `scripts/verify_lattes_params.py`.
@@ -67,20 +67,20 @@ Supported `--kem` modes: `pq-hybrid-chaos` (default), `cnn-lwe`, `hybrid-chaos`,
 
 From the latest release run (`cargo run --release -p chaos-bench -- --out-dir docs/benchmarks --max-attack-bits 36`):
 
-- **Executive Security Verdict:** All 7 `ergodic` production modes (`PqHybridChaos`, `CnnLwe-768`, `HybridChaos`, `ChebyshevFp-3072`, `LattesFp-256`, `CNN-v2-Ratcheted`, `MemHard-KDF`) are **`UNCRACKED`** across Attacks 1–8; all vulnerable control baselines (`Float64-Chebyshev`, `Unvalidated-Chebyshev`, `2023-Python-v1`, `Toy 8–36b`, `Toy LWE dim=6`) are **`CRACKED — expected`**.
-- **Asymmetric KEMs:** `LattesFp` (`1.51 ms` keygen / `3.13 ms` encaps / `1.63 ms` decaps), `CnnLwe-768` (`13.22 ms` / `12.87 ms` / `12.93 ms`), `PqHybridChaos` (`39.93 ms` / `84.56 ms` / `57.90 ms`).
+- **Executive Security Verdict:** All 7 `ergodic` production modes (`PqHybridChaos`, `CnnLwe-768`, `HybridChaos`, `ChebyshevFp-3072`, `LattesFp-256`, `CNN-v2-Ratcheted`, `MemHard-KDF`) are **`UNCRACKED`** across Attacks 1–8 (with an explicit **`WARN`** on `CNN-v2-Ratcheted` for Attack 7 `Fp64::div_pos` timing: `pass = false`, Welch `t = -47.03`, due to LLVM 128-bit cmov lowering); all vulnerable control baselines (`Float64-Chebyshev`, `Unvalidated-Chebyshev`, `2023-Python-v1`, `Toy 8–36b`, `Toy LWE dim=6`) are **`CRACKED — expected`**.
+- **Asymmetric KEMs:** `LattesFp` (`1.51 ms` keygen / `3.16 ms` encaps / `1.64 ms` decaps), `CnnLwe-768` (`13.31 ms` / `13.01 ms` / `13.17 ms`), `PqHybridChaos` (`40.40 ms` / `84.79 ms` / `58.04 ms`).
 - **End-to-End File Scaling (`1 KiB – 64 MiB`, KEM + Stream Amortization):**
-  - At **`1 KiB`**, KEM setup dominates (`PqHybridChaos + CNN-v2-6map`: `86.09 ms`, `98.24%` KEM share; `LattesFp + CNN-v2-2map`: `3.68 ms`, `86.14%` KEM share).
-  - At **`1 MiB`**, KEM amortizes sharply (`PqHybridChaos + CNN-v2-6map`: `1.25 s`, `6.75%` KEM share; `LattesFp + CNN-v2-2map`: `395 ms`, `0.81%` KEM share).
-  - At **`64 MiB`**, streaming AEAD dominates (`PqHybridChaos + CNN-v2-6map`: `74.66 s`, `0.86 MiB/s`, `0.11%` KEM share; `LattesFp + CNN-v2-2map`: `25.01 s`, `2.56 MiB/s`, `0.01%` KEM share; vs `RSA-3072 + AES-256-GCM` `49.54 ms`, `1291.84 MiB/s` and `X25519 + ChaCha20-Poly1305` `52.18 ms`, `1226.57 MiB/s`).
+  - At **`1 KiB`**, KEM setup dominates (`PqHybridChaos + CNN-v2-6map`: `86.32 ms`, `98.21%` KEM share; `LattesFp + CNN-v2-2map`: `3.71 ms`, `86.22%` KEM share).
+  - At **`1 MiB`**, KEM amortizes sharply (`PqHybridChaos + CNN-v2-6map`: `1.26 s`, `6.72%` KEM share; `LattesFp + CNN-v2-2map`: `394 ms`, `0.80%` KEM share).
+  - At **`64 MiB`**, streaming AEAD dominates (`PqHybridChaos + CNN-v2-6map`: `75.20 s`, `0.85 MiB/s`, `0.11%` KEM share; `LattesFp + CNN-v2-2map`: `25.04 s`, `2.56 MiB/s`, `0.01%` KEM share; vs `RSA-3072 + AES-256-GCM` `52.07 ms`, `1229.23 MiB/s` and `X25519 + ChaCha20-Poly1305` `51.59 ms`, `1240.49 MiB/s`).
 - **8 Active Attacks & Hardening Audits:**
   1. **Bergamo `f64` Chebyshev** (`arccos`-lifting breaks `f64` control in 1479 iters).
   2. **Quadratic Twist Pohlig-Hellman** (leaks unvalidated oracle mod `18480`; `ChebyshevFp` rejects twist).
   3. **Scaled-Bit Asymmetric Race (`20–36b`)** (matches $O(\sqrt{p})$ BSGS / Pollard-Brent slopes).
   4. **Known-Plaintext `.wav` Keystream Reuse** (`100%` recovery on 2023 `v1`; `50.98%` random on `CNN v2`).
   5. **Ciphertext Malleability & Reduced-Bit Brute Force** (`v1` malleable; `v2` rejects tamper and scales at `~2^(k-1)`).
-  6. **Reduced-Round CNN Differential/Linear Bias & Key Ratcheting** (`0` rounds: `0.0078` diff / `0.5000` bias -> `6` rounds: `0.4986` diff / `0.0381` bias; chunk 0 vs chunk 1 ratcheting Pearson corr `-0.000200`).
-  7. **Timing Side-Channel Audit & `LattesFp` Blinding** (Welch's t-test on `Fp64::div_pos` with LLVM `X86CmovConverter` note; `LattesFp` projective blinding invariant verified across 16 distinct seeds).
+  6. **Reduced-Round CNN Differential/Linear Bias & Key Ratcheting** (`0` rounds: `0.0078` diff / `0.5000` bias -> `6` rounds: `0.4998` diff / `0.0449` bias; chunk 0 vs chunk 1 ratcheting Pearson corr `-0.000200`).
+  7. **Timing Side-Channel Audit & `LattesFp` Blinding** (`Fp64::div_pos` Welch's t-test: **`WARN`**, `pass = false`, Welch `t = -47.0292`, `175.38 ns` sparse vs `195.64 ns` dense due to LLVM `X86CmovConverter` lowering 128-bit `const fn` selects; `LattesFp` projective blinding `invariant = true` across 16 distinct seeds).
   8. **Toy LWE vs Production `CnnLwe-768`** (cracks `dim=6, q=3329, eta=2` in `10562` candidates; verifies `CnnLwe-768` FO IND-CCA2 implicit rejection and `2^182.5` classical / `2^165.6` quantum Core-SVP work).
 
 ```bash
