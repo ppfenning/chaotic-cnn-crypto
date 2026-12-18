@@ -11,6 +11,7 @@ pub enum CoreError {
     TruncatedStream,
     TrailingBytes,
     InvalidChunkLength,
+    InvalidKdfParams,
 }
 
 impl fmt::Display for CoreError {
@@ -23,6 +24,7 @@ impl fmt::Display for CoreError {
             CoreError::TruncatedStream => f.write_str("truncated stream"),
             CoreError::TrailingBytes => f.write_str("trailing bytes"),
             CoreError::InvalidChunkLength => f.write_str("invalid chunk length"),
+            CoreError::InvalidKdfParams => f.write_str("invalid KDF parameters"),
         }
     }
 }
