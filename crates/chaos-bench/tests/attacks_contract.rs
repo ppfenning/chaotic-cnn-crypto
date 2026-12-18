@@ -1,7 +1,8 @@
 use chaos_bench::attacks::{
     attack_bergamo_f64_chebyshev, attack_chebyshev_quadratic_twist,
-    attack_known_plaintext_v1_vs_v2, attack_malleability_and_reduced_bruteforce,
-    attack_scaled_bit_asymmetric_race,
+    attack_cnn_differential_and_linear_bias, attack_known_plaintext_v1_vs_v2,
+    attack_lwe_toy_vs_production, attack_malleability_and_reduced_bruteforce,
+    attack_scaled_bit_asymmetric_race, attack_timing_side_channel_audit,
 };
 
 #[test]
@@ -113,4 +114,93 @@ fn attack_5_malleability_and_reduced_bit_bruteforce() {
             pt.mean_attempts
         );
     }
+}
+
+#[test]
+fn attack_6_cnn_differential_linear_bias_and_ratcheting() {
+    let report = attack_cnn_differential_and_linear_bias(512);
+    assert_eq!(report.rounds.len(), 5);
+    assert_eq!(
+        report.rounds.iter().map(|r| r.rounds).collect::<Vec<_>>(),
+        vec![0, 1, 2, 4, 6]
+    );
+
+    // 0-round baseline has near-zero diffusion and high linear bias.
+    let r0 = &report.rounds[0];
+    assert!(
+        r0.diff_bit_flip_ratio < 0.05,
+        "0-round diff_bit_flip_ratio should be near 0, got {}",
+        r0.diff_bit_flip_ratio
+    );
+    assert!(
+        r0.max_linear_bias > 0.45,
+        "0-round max_linear_bias should be near 0.5, got {}",
+        r0.max_linear_bias
+    );
+
+    // Full 6-round production CNN achieves ~0.50 avalanche and negligible linear bias.
+    assert!(
+        (0.45..=0.55).contains(&report.full_round_diff_ratio),
+        "6-round diff_bit_flip_ratio must be in [0.45, 0.55], got {}",
+        report.full_round_diff_ratio
+    );
+    assert!(
+        report.full_round_max_linear_bias < 0.10,
+        "6-round max_linear_bias must be < 0.10, got {}",
+        report.full_round_max_linear_bias
+    );
+    assert!(
+        report.chunk_0_vs_chunk_1_corr.abs() < 0.05,
+        "ratcheted chunk 0 vs chunk 1 correlation must be near 0, got {}",
+        report.chunk_0_vs_chunk_1_corr
+    );
+    assert!(
+        report.ratcheting_independent,
+        "multi-chunk ratcheting independence check must pass: {report:?}"
+    );
+}
+
+#[test]
+fn attack_7_timing_side_channel_and_lattes_blinding() {
+    let report = attack_timing_side_channel_audit(200);
+    assert_eq!(report.samples_per_class, 200);
+    assert!(report.sparse_mean_ns > 0.0);
+    assert!(report.dense_mean_ns > 0.0);
+    assert!(report.welch_t_statistic.is_finite());
+    assert!(
+        report.blinding_invariant,
+        "LattesFp projective blinding must preserve exact shared secret: {report:?}"
+    );
+    assert_eq!(report.blinding_trials, 16);
+    assert_eq!(report.distinct_blind_factors, 16);
+}
+
+#[test]
+fn attack_8_lwe_toy_cracked_and_production_fo_verified() {
+    let report = attack_lwe_toy_vs_production();
+    assert_eq!(report.toy_dim, 6);
+    assert_eq!(report.toy_q, 3329);
+    assert_eq!(report.toy_eta, 2);
+    assert!(
+        report.toy_cracked,
+        "toy 6-dim LWE instance must be cracked via short-error search: {report:?}"
+    );
+    assert!(report.toy_candidates_checked > 0);
+    assert_eq!(report.prod_dim, 768);
+    assert_eq!(report.prod_q, 3329);
+    assert_eq!(report.prod_eta, 2);
+    assert!(
+        report.prod_classical_log2_ops >= 180.0,
+        "CnnLwe-768 classical Core-SVP work must be >= 2^180, got 2^{}",
+        report.prod_classical_log2_ops
+    );
+    assert!(
+        report.prod_quantum_log2_ops >= 160.0,
+        "CnnLwe-768 quantum Core-SVP work must be >= 2^160, got 2^{}",
+        report.prod_quantum_log2_ops
+    );
+    assert!(
+        report.fo_implicit_reject_verified,
+        "CnnLwe-768 FO implicit rejection must be verified: {report:?}"
+    );
 }
