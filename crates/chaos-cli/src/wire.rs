@@ -7,6 +7,10 @@ use chaos_kem::{
     CHEB_ELEM_LEN, KemError, KemMode, LATTES_ELEM_LEN, LWE_CAPSULE_LEN, PublicKey, SecretKey,
     decaps, encaps_with_seed,
 };
+use chaos_shield::{
+    QUAD_CAPSULE_LEN, QuadPublicKey, QuadSecretKey, ShieldError, ShieldStreamProfile, quad_decaps,
+    quad_encaps_with_seed, shield_kdf_passphrase, shield_open_payload, shield_seal_payload,
+};
 use zeroize::Zeroizing;
 
 /// 5-byte magic prefix for the `CCNN\x01` binary wire format.
@@ -33,6 +37,7 @@ pub enum CliError {
     InvalidArguments(String),
     Core(CoreError),
     Kem(KemError),
+    Shield(ShieldError),
     Entropy(String),
     Io(String),
 }
@@ -55,6 +60,7 @@ impl fmt::Display for CliError {
             Self::InvalidArguments(msg) => write!(f, "invalid CLI arguments: {msg}"),
             Self::Core(err) => write!(f, "core cryptographic error: {err}"),
             Self::Kem(err) => write!(f, "KEM error: {err}"),
+            Self::Shield(err) => write!(f, "shield cryptographic error: {err}"),
             Self::Entropy(msg) => write!(f, "OS entropy failure: {msg}"),
             Self::Io(msg) => write!(f, "I/O error: {msg}"),
         }
@@ -75,6 +81,12 @@ impl From<KemError> for CliError {
     }
 }
 
+impl From<ShieldError> for CliError {
+    fn from(err: ShieldError) -> Self {
+        Self::Shield(err)
+    }
+}
+
 /// Wire format encryption mode selector.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +98,11 @@ pub enum WireMode {
     CnnLwe = 0x04,
     PqHybridChaos = 0x05,
     Passphrase = 0x06,
+    ShieldedPqKem = 0x07,
+    ShieldedPqKemFast = 0x08,
+    ShieldedPassphrase = 0x09,
+    ShieldedPassphraseFast = 0x0A,
+    ShieldedSymmetric = 0x0B,
 }
 
 impl WireMode {
@@ -99,6 +116,11 @@ impl WireMode {
             0x04 => Ok(Self::CnnLwe),
             0x05 => Ok(Self::PqHybridChaos),
             0x06 => Ok(Self::Passphrase),
+            0x07 => Ok(Self::ShieldedPqKem),
+            0x08 => Ok(Self::ShieldedPqKemFast),
+            0x09 => Ok(Self::ShieldedPassphrase),
+            0x0A => Ok(Self::ShieldedPassphraseFast),
+            0x0B => Ok(Self::ShieldedSymmetric),
             other => Err(CliError::InvalidMode(other)),
         }
     }
@@ -106,13 +128,16 @@ impl WireMode {
     /// Expected capsule byte length for this wire mode.
     pub const fn expected_capsule_len(self) -> usize {
         match self {
-            Self::Symmetric => 0,
+            Self::Symmetric | Self::ShieldedSymmetric => 0,
             Self::Chebyshev => CHEB_ELEM_LEN,
             Self::Lattes => LATTES_ELEM_LEN,
             Self::HybridChaos => CHEB_ELEM_LEN + LATTES_ELEM_LEN,
             Self::CnnLwe => LWE_CAPSULE_LEN,
             Self::PqHybridChaos => CHEB_ELEM_LEN + LATTES_ELEM_LEN + LWE_CAPSULE_LEN,
-            Self::Passphrase => PASSPHRASE_CAPSULE_LEN,
+            Self::Passphrase | Self::ShieldedPassphrase | Self::ShieldedPassphraseFast => {
+                PASSPHRASE_CAPSULE_LEN
+            }
+            Self::ShieldedPqKem | Self::ShieldedPqKemFast => QUAD_CAPSULE_LEN,
         }
     }
 
@@ -126,6 +151,31 @@ impl WireMode {
             Self::CnnLwe => "cnn-lwe",
             Self::PqHybridChaos => "pq-hybrid-chaos",
             Self::Passphrase => "passphrase",
+            Self::ShieldedPqKem => "shielded-pq-kem",
+            Self::ShieldedPqKemFast => "shielded-pq-kem-fast",
+            Self::ShieldedPassphrase => "shielded-passphrase",
+            Self::ShieldedPassphraseFast => "shielded-passphrase-fast",
+            Self::ShieldedSymmetric => "shielded-symmetric",
+        }
+    }
+
+    /// Return the shielded AEAD stream profile for shielded wire modes (`0x07..=0x0B`),
+    /// or `None` for pure-chaos wire modes (`0x00..=0x06`).
+    pub const fn shield_profile(self) -> Option<ShieldStreamProfile> {
+        match self {
+            Self::Symmetric
+            | Self::Chebyshev
+            | Self::Lattes
+            | Self::HybridChaos
+            | Self::CnnLwe
+            | Self::PqHybridChaos
+            | Self::Passphrase => None,
+            Self::ShieldedPqKem | Self::ShieldedPassphrase | Self::ShieldedSymmetric => {
+                Some(ShieldStreamProfile::Cascade)
+            }
+            Self::ShieldedPqKemFast | Self::ShieldedPassphraseFast => {
+                Some(ShieldStreamProfile::FastChaCha)
+            }
         }
     }
 
@@ -265,6 +315,17 @@ pub enum EncryptKey<'a> {
         salt: [u8; 32],
         params: MemHardParams,
     },
+    ShieldedSymmetric(&'a [u8; 32]),
+    ShieldedRecipient {
+        pk: &'a QuadPublicKey,
+        profile: ShieldStreamProfile,
+    },
+    ShieldedPassphrase {
+        passphrase: Zeroizing<Vec<u8>>,
+        salt: [u8; 32],
+        params: MemHardParams,
+        profile: ShieldStreamProfile,
+    },
 }
 
 /// Key material supplied to decryption.
@@ -272,6 +333,7 @@ pub enum EncryptKey<'a> {
 pub enum DecryptKey<'a> {
     Symmetric(&'a [u8; 32]),
     Identity(&'a SecretKey),
+    ShieldedIdentity(&'a QuadSecretKey),
     Passphrase(Zeroizing<Vec<u8>>),
 }
 
@@ -395,6 +457,56 @@ pub fn prepare_encrypt_header(
                 Zeroizing::new(derived),
             ))
         }
+        EncryptKey::ShieldedSymmetric(sym) => Ok((
+            WireHeader {
+                mode: WireMode::ShieldedSymmetric,
+                recipe: recipe.to_vec(),
+                capsule: Vec::new(),
+                nonce,
+            },
+            Zeroizing::new(*sym),
+        )),
+        EncryptKey::ShieldedRecipient { pk, profile } => {
+            let mode = match profile {
+                ShieldStreamProfile::Cascade => WireMode::ShieldedPqKem,
+                ShieldStreamProfile::FastChaCha => WireMode::ShieldedPqKemFast,
+            };
+            let (capsule_arr, shared_secret) = quad_encaps_with_seed(pk, eph_seed)?;
+            Ok((
+                WireHeader {
+                    mode,
+                    recipe: recipe.to_vec(),
+                    capsule: capsule_arr.to_vec(),
+                    nonce,
+                },
+                Zeroizing::new(shared_secret),
+            ))
+        }
+        EncryptKey::ShieldedPassphrase {
+            passphrase,
+            salt,
+            params,
+            profile,
+        } => {
+            let mode = match profile {
+                ShieldStreamProfile::Cascade => WireMode::ShieldedPassphrase,
+                ShieldStreamProfile::FastChaCha => WireMode::ShieldedPassphraseFast,
+            };
+            let derived = shield_kdf_passphrase(&passphrase, &salt, params)?;
+            let mut capsule = Vec::with_capacity(PASSPHRASE_CAPSULE_LEN);
+            capsule.extend_from_slice(&params.m_cost_kib.to_le_bytes());
+            capsule.extend_from_slice(&params.t_cost.to_le_bytes());
+            capsule.extend_from_slice(&salt);
+            Ok((
+                WireHeader {
+                    mode,
+                    recipe: recipe.to_vec(),
+                    capsule,
+                    nonce,
+                },
+                derived,
+            ))
+        }
     }
 }
 
@@ -404,11 +516,33 @@ pub fn derive_decrypt_key(
     key: DecryptKey<'_>,
 ) -> Result<Zeroizing<[u8; 32]>, CliError> {
     match (header.mode, key) {
-        (WireMode::Symmetric, DecryptKey::Symmetric(sym)) => Ok(Zeroizing::new(*sym)),
+        (WireMode::Symmetric | WireMode::ShieldedSymmetric, DecryptKey::Symmetric(sym)) => {
+            Ok(Zeroizing::new(*sym))
+        }
         (WireMode::Passphrase, DecryptKey::Passphrase(passphrase)) => {
             let (params, salt) = decode_passphrase_capsule(&header.capsule)?;
             let derived = cnn_kdf_memhard(&passphrase, &salt, params)?;
             Ok(Zeroizing::new(derived))
+        }
+        (
+            WireMode::ShieldedPassphrase | WireMode::ShieldedPassphraseFast,
+            DecryptKey::Passphrase(passphrase),
+        ) => {
+            let (params, salt) = decode_passphrase_capsule(&header.capsule)?;
+            let derived = shield_kdf_passphrase(&passphrase, &salt, params)?;
+            Ok(derived)
+        }
+        (
+            WireMode::ShieldedPqKem | WireMode::ShieldedPqKemFast,
+            DecryptKey::ShieldedIdentity(sk),
+        ) => {
+            let capsule: [u8; QUAD_CAPSULE_LEN] = header
+                .capsule
+                .as_slice()
+                .try_into()
+                .map_err(|_| CliError::InvalidHeader)?;
+            let ss = quad_decaps(sk, &capsule)?;
+            Ok(Zeroizing::new(ss))
         }
         (mode, DecryptKey::Identity(sk)) if WireMode::from_secret_key(sk) == mode => {
             let ss = decaps(sk, &header.capsule)?;
@@ -421,8 +555,16 @@ pub fn derive_decrypt_key(
             | WireMode::HybridChaos
             | WireMode::CnnLwe
             | WireMode::PqHybridChaos
-            | WireMode::Passphrase,
-            DecryptKey::Symmetric(_) | DecryptKey::Identity(_) | DecryptKey::Passphrase(_),
+            | WireMode::Passphrase
+            | WireMode::ShieldedPqKem
+            | WireMode::ShieldedPqKemFast
+            | WireMode::ShieldedPassphrase
+            | WireMode::ShieldedPassphraseFast
+            | WireMode::ShieldedSymmetric,
+            DecryptKey::Symmetric(_)
+            | DecryptKey::Identity(_)
+            | DecryptKey::ShieldedIdentity(_)
+            | DecryptKey::Passphrase(_),
         ) => Err(CliError::ModeMismatch),
     }
 }
@@ -446,14 +588,25 @@ pub fn encrypt_bytes_with_entropy(
 ) -> Result<Vec<u8>, CliError> {
     let (header, payload_key) = prepare_encrypt_header(key, recipe, nonce, eph_seed)?;
     let header_bytes = header.encode()?;
-    let framed = seal_payload(
-        &payload_key,
-        &nonce,
-        &header_bytes,
-        &header.recipe,
-        registry,
-        plaintext,
-    )?;
+    let framed = match header.mode.shield_profile() {
+        None => seal_payload(
+            &payload_key,
+            &nonce,
+            &header_bytes,
+            &header.recipe,
+            registry,
+            plaintext,
+        )?,
+        Some(profile) => shield_seal_payload(
+            profile,
+            &payload_key,
+            &nonce,
+            &header_bytes,
+            &header.recipe,
+            registry,
+            plaintext,
+        )?,
+    };
 
     let mut out = Vec::with_capacity(header_bytes.len().saturating_add(framed.len()));
     out.extend_from_slice(&header_bytes);
@@ -471,14 +624,25 @@ pub fn decrypt_bytes(
     let payload_key = derive_decrypt_key(&header, key)?;
     let aad = ciphertext.get(..header_len).ok_or(CliError::InvalidHeader)?;
     let body = ciphertext.get(header_len..).ok_or(CliError::InvalidHeader)?;
-    let plaintext = open_payload(
-        &payload_key,
-        &header.nonce,
-        aad,
-        &header.recipe,
-        registry,
-        body,
-    )?;
+    let plaintext = match header.mode.shield_profile() {
+        None => open_payload(
+            &payload_key,
+            &header.nonce,
+            aad,
+            &header.recipe,
+            registry,
+            body,
+        )?,
+        Some(profile) => shield_open_payload(
+            profile,
+            &payload_key,
+            &header.nonce,
+            aad,
+            &header.recipe,
+            registry,
+            body,
+        )?,
+    };
     Ok(plaintext)
 }
 
@@ -505,33 +669,45 @@ pub fn inspect_header(header: &WireHeader) -> String {
         .map(|b| format!("{b:02x}"))
         .collect();
 
+    let stream_line = match header.mode.shield_profile() {
+        None => "",
+        Some(ShieldStreamProfile::Cascade) => "Stream: cascade (ChaCha20-Poly1305 + CNN-v2)\n",
+        Some(ShieldStreamProfile::FastChaCha) => "Stream: fast-chacha (ChaCha20-Poly1305)\n",
+    };
+
+    let format_kdf = |kdf_name: &str| match decode_passphrase_capsule(&header.capsule) {
+        Ok((params, _)) => {
+            let mem = if params.m_cost_kib >= 1024 && params.m_cost_kib % 1024 == 0 {
+                format!("{} MiB", params.m_cost_kib / 1024)
+            } else {
+                format!("{} KiB", params.m_cost_kib)
+            };
+            let pass_word = if params.t_cost == 1 { "pass" } else { "passes" };
+            format!("KDF: {kdf_name} ({mem}, {} {pass_word})\n", params.t_cost)
+        }
+        Err(_) => "KDF: invalid parameters\n".to_string(),
+    };
+
     let kdf_line = match header.mode {
-        WireMode::Passphrase => match decode_passphrase_capsule(&header.capsule) {
-            Ok((params, _)) => {
-                let mem = if params.m_cost_kib >= 1024 && params.m_cost_kib % 1024 == 0 {
-                    format!("{} MiB", params.m_cost_kib / 1024)
-                } else {
-                    format!("{} KiB", params.m_cost_kib)
-                };
-                let pass_word = if params.t_cost == 1 { "pass" } else { "passes" };
-                format!(
-                    "KDF: cnn-kdf-memhard ({mem}, {} {pass_word})\n",
-                    params.t_cost
-                )
-            }
-            Err(_) => "KDF: invalid parameters\n".to_string(),
-        },
+        WireMode::Passphrase => format_kdf("cnn-kdf-memhard"),
+        WireMode::ShieldedPassphrase | WireMode::ShieldedPassphraseFast => {
+            format_kdf("argon2id + cnn-kdf-memhard")
+        }
         WireMode::Symmetric
         | WireMode::Chebyshev
         | WireMode::Lattes
         | WireMode::HybridChaos
         | WireMode::CnnLwe
-        | WireMode::PqHybridChaos => String::new(),
+        | WireMode::PqHybridChaos
+        | WireMode::ShieldedPqKem
+        | WireMode::ShieldedPqKemFast
+        | WireMode::ShieldedSymmetric => String::new(),
     };
 
     format!(
-        "Format: CCNN v1\nMode: {}\nMaps: {}\nCapsule: {} bytes\n{}Nonce: {}\n",
+        "Format: CCNN v1\nMode: {}\n{}Maps: {}\nCapsule: {} bytes\n{}Nonce: {}\n",
         header.mode.label(),
+        stream_line,
         maps,
         header.capsule.len(),
         kdf_line,

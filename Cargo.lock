@@ -252,6 +252,7 @@ version = "0.1.0"
 dependencies = [
  "chaos-core",
  "chaos-kem",
+ "chaos-shield",
  "clap",
  "getrandom",
  "zeroize",
