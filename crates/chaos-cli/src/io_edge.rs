@@ -1,0 +1,495 @@
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+
+use chaos_core::{AeadSession, CHUNK_SIZE, CoreError, EncryptedChunk, MapRegistry, TAG_LEN};
+use chaos_kem::{
+    KemMode, decode_public_key, decode_secret_key, decode_symmetric_key, encode_public_key,
+    encode_secret_key, encode_symmetric_key, keygen_from_seed,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::wire::{
+    CliError, DecryptKey, EncryptKey, MAX_RECIPE_LEN, NONCE_LEN, WIRE_MAGIC, WireHeader, WireMode,
+    derive_decrypt_key, inspect_header, prepare_encrypt_header,
+};
+
+/// Keygen mode selector for the CLI edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeygenMode {
+    Symmetric,
+    Kem(KemMode),
+}
+
+fn fill_os_random(buf: &mut [u8]) -> Result<(), CliError> {
+    // FP bend: thin imperative OS entropy edge via getrandom.
+    getrandom::getrandom(buf).map_err(|err| CliError::Entropy(err.to_string()))
+}
+
+fn io_err(err: io::Error) -> CliError {
+    CliError::Io(err.to_string())
+}
+
+fn append_suffix(base: &Path, suffix: &str) -> PathBuf {
+    let mut os: OsString = base.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn write_secret_file(path: &Path, contents: &str) -> Result<(), CliError> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let mut file = opts.open(path).map_err(io_err)?;
+    file.write_all(contents.as_bytes()).map_err(io_err)?;
+    file.flush().map_err(io_err)?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = fs::Permissions::from_mode(0o600);
+        fs::set_permissions(path, perms).map_err(io_err)?;
+    }
+
+    Ok(())
+}
+
+/// Generate a keypair (or symmetric key) using OS entropy and write armored key files.
+pub fn run_keygen(mode: KeygenMode, out_base: &Path) -> Result<(), CliError> {
+    let key_path = append_suffix(out_base, ".key");
+    match mode {
+        KeygenMode::Symmetric => {
+            let mut key = Zeroizing::new([0u8; 32]);
+            fill_os_random(&mut *key)?;
+            let pem = Zeroizing::new(encode_symmetric_key(&key));
+            write_secret_file(&key_path, &pem)?;
+        }
+        KeygenMode::Kem(kem_mode) => {
+            let mut seed = Zeroizing::new([0u8; 64]);
+            fill_os_random(&mut *seed)?;
+            let (pk, sk) = keygen_from_seed(kem_mode, &seed);
+            let sk_pem = Zeroizing::new(encode_secret_key(&sk));
+            let pk_pem = encode_public_key(&pk);
+            write_secret_file(&key_path, &sk_pem)?;
+            let pub_path = append_suffix(out_base, ".pub");
+            fs::write(&pub_path, pk_pem.as_bytes()).map_err(io_err)?;
+        }
+    }
+    Ok(())
+}
+
+/// Sibling temporary file guard that removes the temp file on drop unless committed.
+struct AtomicOutput {
+    tmp_path: PathBuf,
+    final_path: PathBuf,
+    writer: Option<BufWriter<File>>,
+    committed: bool,
+}
+
+impl AtomicOutput {
+    fn create(final_path: &Path) -> Result<Self, CliError> {
+        let mut rand_bytes = [0u8; 8];
+        fill_os_random(&mut rand_bytes)?;
+        let suffix = u64::from_le_bytes(rand_bytes);
+        let parent = final_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let tmp_name = format!(".ccnn-tmp-{}-{suffix:016x}", std::process::id());
+        let tmp_path = parent.join(tmp_name);
+
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(io_err)?;
+
+        Ok(Self {
+            tmp_path,
+            final_path: final_path.to_path_buf(),
+            writer: Some(BufWriter::new(file)),
+            committed: false,
+        })
+    }
+
+    fn writer_mut(&mut self) -> Result<&mut BufWriter<File>, CliError> {
+        self.writer
+            .as_mut()
+            .ok_or_else(|| CliError::Io("output already closed".to_string()))
+    }
+
+    fn commit(mut self) -> Result<(), CliError> {
+        if let Some(mut w) = self.writer.take() {
+            w.flush().map_err(io_err)?;
+            drop(w);
+        }
+        fs::rename(&self.tmp_path, &self.final_path).map_err(io_err)?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for AtomicOutput {
+    fn drop(&mut self) {
+        let _ = self.writer.take();
+        if !self.committed {
+            let _ = fs::remove_file(&self.tmp_path);
+        }
+    }
+}
+
+/// Read up to `buf.len()` bytes, looping over short reads until full or EOF.
+fn read_full<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize, CliError> {
+    let mut total = 0usize;
+    while total < buf.len() {
+        let Some(slice) = buf.get_mut(total..) else {
+            break;
+        };
+        let n = reader.read(slice).map_err(io_err)?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(total)
+}
+
+fn read_exact_header_bytes<R: Read>(reader: &mut R) -> Result<(WireHeader, Vec<u8>), CliError> {
+    let mut prefix = [0u8; 7];
+    let n = read_full(reader, &mut prefix)?;
+    if n < 7 {
+        return Err(CliError::InvalidHeader);
+    }
+    if prefix.get(..5) != Some(WIRE_MAGIC.as_slice()) {
+        return Err(CliError::InvalidHeader);
+    }
+    let mode = WireMode::from_byte(prefix[5])?;
+    let map_count = prefix[6] as usize;
+    if map_count == 0 || map_count > MAX_RECIPE_LEN {
+        return Err(CliError::InvalidRecipe);
+    }
+
+    let mut recipe_and_cap_len = vec![0u8; map_count + 2];
+    if read_full(reader, &mut recipe_and_cap_len)? < recipe_and_cap_len.len() {
+        return Err(CliError::InvalidHeader);
+    }
+
+    let cap_len_bytes: [u8; 2] = recipe_and_cap_len
+        .get(map_count..map_count + 2)
+        .and_then(|s| s.try_into().ok())
+        .ok_or(CliError::InvalidHeader)?;
+    let cap_len = u16::from_le_bytes(cap_len_bytes) as usize;
+    if cap_len != mode.expected_capsule_len() {
+        return Err(CliError::InvalidHeader);
+    }
+
+    let mut cap_and_nonce = vec![0u8; cap_len + NONCE_LEN];
+    if read_full(reader, &mut cap_and_nonce)? < cap_and_nonce.len() {
+        return Err(CliError::InvalidHeader);
+    }
+
+    let mut raw = Vec::with_capacity(7 + recipe_and_cap_len.len() + cap_and_nonce.len());
+    raw.extend_from_slice(&prefix);
+    raw.extend_from_slice(&recipe_and_cap_len);
+    raw.extend_from_slice(&cap_and_nonce);
+
+    let (header, consumed) = WireHeader::decode_prefix(&raw)?;
+    if consumed != raw.len() {
+        return Err(CliError::InvalidHeader);
+    }
+    Ok((header, raw))
+}
+
+fn stream_encrypt<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    header_bytes: &[u8],
+    mut session: AeadSession,
+) -> Result<(), CliError> {
+    writer.write_all(header_bytes).map_err(io_err)?;
+
+    // FP bend: thin imperative 64 KiB streaming read/seal/write loop with 1-byte EOF lookahead
+    // so exact 65,536-byte inputs emit a single final chunk without a spurious empty trailer.
+    let mut buf = Zeroizing::new(vec![0u8; CHUNK_SIZE + 1]);
+    let mut pending = 0usize;
+    let mut chunk_index = 0u64;
+
+    loop {
+        let filled = {
+            let tail = buf
+                .get_mut(pending..)
+                .ok_or_else(|| CliError::Io("buffer slice error".to_string()))?;
+            pending + read_full(reader, tail)?
+        };
+
+        let is_final = filled <= CHUNK_SIZE;
+        let chunk_len = if is_final { filled } else { CHUNK_SIZE };
+        let plaintext = buf
+            .get(..chunk_len)
+            .ok_or_else(|| CliError::Io("buffer slice error".to_string()))?;
+
+        let (next_session, chunk) = session.seal_chunk(chunk_index, is_final, plaintext)?;
+        session = next_session;
+
+        let len_le = (chunk.ciphertext.len() as u32).to_le_bytes();
+        writer.write_all(&len_le).map_err(io_err)?;
+        writer.write_all(&[u8::from(chunk.is_final)]).map_err(io_err)?;
+        writer.write_all(&chunk.ciphertext).map_err(io_err)?;
+        writer.write_all(&chunk.tag).map_err(io_err)?;
+
+        if is_final {
+            buf.zeroize();
+            writer.flush().map_err(io_err)?;
+            return Ok(());
+        }
+
+        if let Some(&lookahead) = buf.get(CHUNK_SIZE) {
+            if let Some(first) = buf.first_mut() {
+                *first = lookahead;
+            }
+            pending = 1;
+        } else {
+            pending = 0;
+        }
+        chunk_index = chunk_index.wrapping_add(1);
+    }
+}
+
+fn stream_decrypt<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    mut session: AeadSession,
+) -> Result<(), CliError> {
+    // FP bend: thin imperative 64 KiB streaming read/verify/write loop.
+    // Every chunk is authenticated via AeadSession::open_chunk before any byte is written.
+    let mut chunk_index = 0u64;
+    let mut frame_hdr = [0u8; 5];
+
+    loop {
+        let hdr_read = read_full(reader, &mut frame_hdr)?;
+        if hdr_read < 5 {
+            return Err(CliError::Core(CoreError::TruncatedStream));
+        }
+
+        let len_bytes: [u8; 4] = frame_hdr
+            .get(..4)
+            .and_then(|s| s.try_into().ok())
+            .ok_or(CliError::InvalidHeader)?;
+        let chunk_len = u32::from_le_bytes(len_bytes) as usize;
+        if chunk_len > CHUNK_SIZE {
+            return Err(CliError::Core(CoreError::InvalidChunkLength));
+        }
+
+        let is_final = match frame_hdr[4] {
+            0 => false,
+            1 => true,
+            _ => return Err(CliError::Core(CoreError::InvalidHeader)),
+        };
+
+        let mut ct = vec![0u8; chunk_len];
+        if read_full(reader, &mut ct)? < chunk_len {
+            return Err(CliError::Core(CoreError::TruncatedStream));
+        }
+
+        let mut tag = [0u8; TAG_LEN];
+        if read_full(reader, &mut tag)? < TAG_LEN {
+            return Err(CliError::Core(CoreError::TruncatedStream));
+        }
+
+        let chunk = EncryptedChunk {
+            is_final,
+            ciphertext: ct,
+            tag,
+        };
+        let (next_session, mut plaintext) = session.open_chunk(chunk_index, &chunk)?;
+        session = next_session;
+
+        let write_res = writer.write_all(&plaintext);
+        plaintext.zeroize();
+        write_res.map_err(io_err)?;
+
+        if is_final {
+            let mut trailing = [0u8; 1];
+            let extra = reader.read(&mut trailing).map_err(io_err)?;
+            if extra > 0 {
+                return Err(CliError::Core(CoreError::TrailingBytes));
+            }
+            writer.flush().map_err(io_err)?;
+            return Ok(());
+        }
+
+        chunk_index = chunk_index.wrapping_add(1);
+    }
+}
+
+/// Key source for CLI encryption.
+pub enum EncryptKeySource<'a> {
+    RecipientPath(&'a Path),
+    SymmetricPath(&'a Path),
+}
+
+/// Key source for CLI decryption.
+pub enum DecryptKeySource<'a> {
+    IdentityPath(&'a Path),
+    SymmetricPath(&'a Path),
+}
+
+/// Stream-encrypt from `input` (or stdin) to `output` (or stdout).
+pub fn run_encrypt(
+    key_source: EncryptKeySource<'_>,
+    recipe: &[u8],
+    input: Option<&Path>,
+    output: Option<&Path>,
+) -> Result<(), CliError> {
+    let registry = MapRegistry::default();
+    let mut nonce = [0u8; NONCE_LEN];
+    fill_os_random(&mut nonce)?;
+    let mut eph_seed = Zeroizing::new([0u8; 64]);
+    fill_os_random(&mut *eph_seed)?;
+
+    let (header, payload_key) = match key_source {
+        EncryptKeySource::RecipientPath(path) => {
+            let pem = fs::read_to_string(path).map_err(io_err)?;
+            let pk = decode_public_key(&pem)?;
+            prepare_encrypt_header(EncryptKey::Recipient(&pk), recipe, nonce, *eph_seed)?
+        }
+        EncryptKeySource::SymmetricPath(path) => {
+            let pem = Zeroizing::new(fs::read_to_string(path).map_err(io_err)?);
+            let sym = Zeroizing::new(decode_symmetric_key(&pem)?);
+            prepare_encrypt_header(EncryptKey::Symmetric(&sym), recipe, nonce, *eph_seed)?
+        }
+    };
+
+    let header_bytes = header.encode()?;
+    let session = AeadSession::new(&payload_key, &nonce, &header_bytes, &header.recipe, &registry)?;
+
+    match (input, output) {
+        (Some(in_path), Some(out_path)) => {
+            let mut reader = BufReader::new(File::open(in_path).map_err(io_err)?);
+            let mut atomic = AtomicOutput::create(out_path)?;
+            stream_encrypt(&mut reader, atomic.writer_mut()?, &header_bytes, session)?;
+            atomic.commit()
+        }
+        (Some(in_path), None) => {
+            let mut reader = BufReader::new(File::open(in_path).map_err(io_err)?);
+            let stdout = io::stdout();
+            let mut writer = BufWriter::new(stdout.lock());
+            stream_encrypt(&mut reader, &mut writer, &header_bytes, session)
+        }
+        (None, Some(out_path)) => {
+            let stdin = io::stdin();
+            let mut reader = BufReader::new(stdin.lock());
+            let mut atomic = AtomicOutput::create(out_path)?;
+            stream_encrypt(&mut reader, atomic.writer_mut()?, &header_bytes, session)?;
+            atomic.commit()
+        }
+        (None, None) => {
+            let stdin = io::stdin();
+            let mut reader = BufReader::new(stdin.lock());
+            let stdout = io::stdout();
+            let mut writer = BufWriter::new(stdout.lock());
+            stream_encrypt(&mut reader, &mut writer, &header_bytes, session)
+        }
+    }
+}
+
+/// Stream-decrypt from `input` (or stdin) to `output` (or stdout).
+///
+/// Validates header, key/mode compatibility, and AEAD initialization before creating any
+/// output file, and writes file output atomically via a sibling temp file so failures
+/// never leave partial plaintext at `output`.
+pub fn run_decrypt(
+    key_source: DecryptKeySource<'_>,
+    input: Option<&Path>,
+    output: Option<&Path>,
+) -> Result<(), CliError> {
+    let registry = MapRegistry::default();
+
+    enum LoadedDecryptKey {
+        Symmetric(Zeroizing<[u8; 32]>),
+        Identity(Box<chaos_kem::SecretKey>),
+    }
+
+    let loaded_key = match key_source {
+        DecryptKeySource::IdentityPath(path) => {
+            let pem = Zeroizing::new(fs::read_to_string(path).map_err(io_err)?);
+            LoadedDecryptKey::Identity(Box::new(decode_secret_key(&pem)?))
+        }
+        DecryptKeySource::SymmetricPath(path) => {
+            let pem = Zeroizing::new(fs::read_to_string(path).map_err(io_err)?);
+            LoadedDecryptKey::Symmetric(Zeroizing::new(decode_symmetric_key(&pem)?))
+        }
+    };
+
+    let key_ref = match &loaded_key {
+        LoadedDecryptKey::Symmetric(sym) => DecryptKey::Symmetric(sym),
+        LoadedDecryptKey::Identity(sk) => DecryptKey::Identity(sk),
+    };
+
+    fn decrypt_from_reader<R: Read>(
+        reader: &mut R,
+        key_ref: DecryptKey<'_>,
+        registry: &MapRegistry,
+        output: Option<&Path>,
+    ) -> Result<(), CliError> {
+        let (header, header_bytes) = read_exact_header_bytes(reader)?;
+        let payload_key = derive_decrypt_key(&header, key_ref)?;
+        let session = AeadSession::new(
+            &payload_key,
+            &header.nonce,
+            &header_bytes,
+            &header.recipe,
+            registry,
+        )?;
+
+        match output {
+            Some(out_path) => {
+                let mut atomic = AtomicOutput::create(out_path)?;
+                stream_decrypt(reader, atomic.writer_mut()?, session)?;
+                atomic.commit()
+            }
+            None => {
+                let stdout = io::stdout();
+                let mut writer = BufWriter::new(stdout.lock());
+                stream_decrypt(reader, &mut writer, session)
+            }
+        }
+    }
+
+    match input {
+        Some(in_path) => {
+            let mut reader = BufReader::new(File::open(in_path).map_err(io_err)?);
+            decrypt_from_reader(&mut reader, key_ref, &registry, output)
+        }
+        None => {
+            let stdin = io::stdin();
+            let mut reader = BufReader::new(stdin.lock());
+            decrypt_from_reader(&mut reader, key_ref, &registry, output)
+        }
+    }
+}
+
+/// Inspect a `CCNN\x01` ciphertext header from `input` (or stdin) and return formatted metadata.
+pub fn run_inspect(input: Option<&Path>) -> Result<String, CliError> {
+    let header = match input {
+        Some(in_path) => {
+            let mut reader = BufReader::new(File::open(in_path).map_err(io_err)?);
+            let (hdr, _) = read_exact_header_bytes(&mut reader)?;
+            hdr
+        }
+        None => {
+            let stdin = io::stdin();
+            let mut reader = BufReader::new(stdin.lock());
+            let (hdr, _) = read_exact_header_bytes(&mut reader)?;
+            hdr
+        }
+    };
+    Ok(inspect_header(&header))
+}
