@@ -1,5 +1,9 @@
 target/
 .worktrees/
 .superpowers/
+.mcp.json
+.claude/
 **/*.rs.bk
 .DS_Store
+
+docs/superpowers/

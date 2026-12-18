@@ -102,7 +102,7 @@ impl AtomicOutput {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let tmp_name = format!(".ccnn-tmp-{}-{suffix:016x}", std::process::id());
+        let tmp_name = format!(".ergodic-tmp-{}-{suffix:016x}", std::process::id());
         let tmp_path = parent.join(tmp_name);
 
         let file = OpenOptions::new()

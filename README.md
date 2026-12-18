@@ -10,7 +10,7 @@ A pure-chaos Rust cryptosystem workspace combining deterministic Q16.48 fixed-po
 |---|---|---|
 | `crates/chaos-core` | Pure symmetric core (zero I/O, zero `getrandom`, zero `f32`/`f64`, zero non-chaos crypto) | `Fp64` (Q16.48 fixed-point), `ChaoticMap` trait + 6 built-in maps (`Henon`, `Ikeda`, `LorenzRk4`, `Tinkerbell`, `Logistic`, `Chirikov`), `CnnSponge` KDF/PRF/MAC, 64 KiB streaming `AeadSession` |
 | `crates/chaos-kem` | Pure asymmetric KEM core (zero I/O, zero `getrandom`, zero external ECC/RSA libraries) | `ChebyshevFp` (3072-bit safe-prime semigroup KEM), `LattesFp` (256-bit genus-1 Lattès rational-map KEM), `HybridChaos` dual-rail combiner, checksummed PEM armor |
-| `crates/chaos-cli` | Practical CLI binary `ccnn` + pure `CCNN\x01` binary wire codec | `ccnn keygen`, `encrypt`, `decrypt`, `inspect`; streaming 64 KiB file/pipe I/O, atomic output files, `0o600` secret key files |
+| `crates/chaos-cli` | Practical CLI binary `ergodic` + pure `CCNN\x01` binary wire codec | `ergodic keygen`, `encrypt`, `decrypt`, `inspect`; streaming 64 KiB file/pipe I/O, atomic output files, `0o600` secret key files |
 | `crates/chaos-bench` | Benchmark, statistical, and active cryptanalysis suite | Criterion benchmarks, `chaos-bench` report generator (`summary.json`, CSVs, `REPORT.md`), NIST SP 800-22 battery, 2023 Python `v1` comparison, 5 executable attack harnesses |
 
 ## Architecture Overview
@@ -23,26 +23,26 @@ A pure-chaos Rust cryptosystem workspace combining deterministic Q16.48 fixed-po
    - **Mathematical Citation (`LattesFp`):** For the algebraic correspondence between genus-1 Lattès rational dynamics on $\mathbb{P}^1$ and elliptic torus quotients, see J. Milnor, *"On Lattès Maps"*, in *Dynamics on the Riemann Sphere: A Bodil Branner Festschrift* (eds. P. Hjorth & C. L. Petersen), European Mathematical Society, 2006, pp. 9–43 ([arXiv:math/0402147](https://arxiv.org/abs/math/0402147)).
    - **`HybridChaos` (default):** Runs both rails in parallel and combines public keys, capsules, and shared secrets through `cnn_kdf`.
 
-## CLI Usage (`ccnn`)
+## CLI Usage (`ergodic`)
 
 ```bash
 # 1. Generate a HybridChaos keypair (writes id.key with 0600 permissions and id.pub)
-cargo run --release -p chaos-cli -- keygen --kem hybrid-chaos -o id
+cargo run --release -p chaos-cli --bin ergodic -- keygen --kem hybrid-chaos -o id
 
 # 2. Encrypt a file with a custom map recipe
-cargo run --release -p chaos-cli -- encrypt --recipient id.pub \
-  --maps henon,ikeda,chirikov -i plaintext.bin -o secret.ccnn
+cargo run --release -p chaos-cli --bin ergodic -- encrypt --recipient id.pub \
+  --maps henon,ikeda,chirikov -i plaintext.bin -o secret.erg
 
 # 3. Inspect the authenticated CCNN v1 wire header
-cargo run --release -p chaos-cli -- inspect -i secret.ccnn
+cargo run --release -p chaos-cli --bin ergodic -- inspect -i secret.erg
 
 # 4. Decrypt (atomic output; tampered/truncated/trailing files leave no output file)
-cargo run --release -p chaos-cli -- decrypt --identity id.key \
-  -i secret.ccnn -o recovered.bin
+cargo run --release -p chaos-cli --bin ergodic -- decrypt --identity id.key \
+  -i secret.erg -o recovered.bin
 
 # Stdin / stdout streaming pipes are also supported when -i / -o are omitted:
-cat plaintext.bin | cargo run --release -p chaos-cli -- encrypt --recipient id.pub \
-  | cargo run --release -p chaos-cli -- decrypt --identity id.key > recovered.bin
+cat plaintext.bin | cargo run --release -p chaos-cli --bin ergodic -- encrypt --recipient id.pub \
+  | cargo run --release -p chaos-cli --bin ergodic -- decrypt --identity id.key > recovered.bin
 ```
 
 Supported `--kem` modes: `hybrid-chaos` (default), `chebyshev`, `lattes`, and `symmetric`.
@@ -54,6 +54,7 @@ Supported `--kem` modes: `hybrid-chaos` (default), `chebyshev`, `lattes`, and `s
 python3 scripts/verify_lattes_params.py
 
 # Run the full benchmark + NIST SP 800-22 + 5-attack report generator
+# (See committed sample output in docs/benchmarks/REPORT.md)
 cargo run --release -p chaos-bench -- --out-dir docs/benchmarks
 
 # Run Criterion microbenchmarks (ChebyshevFp/LattesFp/HybridChaos vs RSA/ECC, CNN v2 vs AES-GCM/ChaCha20)
