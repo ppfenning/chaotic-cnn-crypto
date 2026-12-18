@@ -9,6 +9,8 @@ pub enum KemError {
     InvalidKeyFormat,
     ChecksumMismatch,
     ModeMismatch,
+    DecryptionFailed,
+    PassphraseRequired,
 }
 
 impl fmt::Display for KemError {
@@ -19,6 +21,10 @@ impl fmt::Display for KemError {
             KemError::InvalidKeyFormat => f.write_str("invalid key format"),
             KemError::ChecksumMismatch => f.write_str("checksum mismatch"),
             KemError::ModeMismatch => f.write_str("mode mismatch"),
+            KemError::DecryptionFailed => f.write_str("secret key decryption failed"),
+            KemError::PassphraseRequired => {
+                f.write_str("secret key is passphrase-encrypted; passphrase required")
+            }
         }
     }
 }
