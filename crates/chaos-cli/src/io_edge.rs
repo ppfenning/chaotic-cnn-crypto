@@ -3,10 +3,13 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
-use chaos_core::{AeadSession, CHUNK_SIZE, CoreError, EncryptedChunk, MapRegistry, TAG_LEN};
+use chaos_core::{
+    AeadSession, CHUNK_SIZE, CoreError, EncryptedChunk, MapRegistry, MemHardParams, TAG_LEN,
+};
 use chaos_kem::{
-    KemMode, decode_public_key, decode_secret_key, decode_symmetric_key, encode_public_key,
-    encode_secret_key, encode_symmetric_key, keygen_from_seed,
+    KemMode, decode_encrypted_secret_key, decode_public_key, decode_secret_key,
+    decode_symmetric_key, encode_encrypted_secret_key, encode_public_key, encode_secret_key,
+    encode_symmetric_key, is_encrypted_secret_key_pem, keygen_from_seed,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -22,6 +25,13 @@ pub enum KeygenMode {
     Kem(KemMode),
 }
 
+/// Passphrase input source for the thin CLI edge.
+#[derive(Clone, Copy, Debug)]
+pub enum PassphraseSource<'a> {
+    File(&'a Path),
+    Env(&'a str),
+}
+
 fn fill_os_random(buf: &mut [u8]) -> Result<(), CliError> {
     // FP bend: thin imperative OS entropy edge via getrandom.
     getrandom::getrandom(buf).map_err(|err| CliError::Entropy(err.to_string()))
@@ -29,6 +39,37 @@ fn fill_os_random(buf: &mut [u8]) -> Result<(), CliError> {
 
 fn io_err(err: io::Error) -> CliError {
     CliError::Io(err.to_string())
+}
+
+fn read_passphrase(source: PassphraseSource<'_>) -> Result<Zeroizing<Vec<u8>>, CliError> {
+    let bytes = match source {
+        PassphraseSource::File(path) => {
+            let mut raw = Zeroizing::new(fs::read(path).map_err(io_err)?);
+            if raw.ends_with(b"\n") {
+                let _ = raw.pop();
+            }
+            if raw.ends_with(b"\r") {
+                let _ = raw.pop();
+            }
+            raw
+        }
+        PassphraseSource::Env(var) => {
+            // FP bend: thin imperative environment variable read at CLI edge.
+            let val = Zeroizing::new(std::env::var(var).map_err(|_| {
+                CliError::InvalidArguments(format!(
+                    "passphrase environment variable '{var}' is not set or invalid UTF-8"
+                ))
+            })?);
+            Zeroizing::new(val.as_bytes().to_vec())
+        }
+    };
+
+    if bytes.is_empty() {
+        return Err(CliError::InvalidArguments(
+            "passphrase must not be empty".to_string(),
+        ));
+    }
+    Ok(bytes)
 }
 
 fn append_suffix(base: &Path, suffix: &str) -> PathBuf {
@@ -62,10 +103,21 @@ fn write_secret_file(path: &Path, contents: &str) -> Result<(), CliError> {
 }
 
 /// Generate a keypair (or symmetric key) using OS entropy and write armored key files.
-pub fn run_keygen(mode: KeygenMode, out_base: &Path) -> Result<(), CliError> {
+pub fn run_keygen(
+    mode: KeygenMode,
+    out_base: &Path,
+    passphrase: Option<PassphraseSource<'_>>,
+    kdf_params: MemHardParams,
+) -> Result<(), CliError> {
     let key_path = append_suffix(out_base, ".key");
     match mode {
         KeygenMode::Symmetric => {
+            if passphrase.is_some() {
+                return Err(CliError::InvalidArguments(
+                    "passphrase protection is only supported for asymmetric keygen modes"
+                        .to_string(),
+                ));
+            }
             let mut key = Zeroizing::new([0u8; 32]);
             fill_os_random(&mut *key)?;
             let pem = Zeroizing::new(encode_symmetric_key(&key));
@@ -75,7 +127,23 @@ pub fn run_keygen(mode: KeygenMode, out_base: &Path) -> Result<(), CliError> {
             let mut seed = Zeroizing::new([0u8; 64]);
             fill_os_random(&mut *seed)?;
             let (pk, sk) = keygen_from_seed(kem_mode, &seed);
-            let sk_pem = Zeroizing::new(encode_secret_key(&sk));
+            let sk_pem = match passphrase {
+                Some(pass_src) => {
+                    let pass_bytes = read_passphrase(pass_src)?;
+                    let mut salt = [0u8; 32];
+                    fill_os_random(&mut salt)?;
+                    let mut nonce = [0u8; NONCE_LEN];
+                    fill_os_random(&mut nonce)?;
+                    Zeroizing::new(encode_encrypted_secret_key(
+                        &sk,
+                        &pass_bytes,
+                        &salt,
+                        &nonce,
+                        kdf_params,
+                    )?)
+                }
+                None => Zeroizing::new(encode_secret_key(&sk)),
+            };
             let pk_pem = encode_public_key(&pk);
             write_secret_file(&key_path, &sk_pem)?;
             let pub_path = append_suffix(out_base, ".pub");
@@ -334,12 +402,20 @@ fn stream_decrypt<R: Read, W: Write>(
 pub enum EncryptKeySource<'a> {
     RecipientPath(&'a Path),
     SymmetricPath(&'a Path),
+    Passphrase {
+        source: PassphraseSource<'a>,
+        params: MemHardParams,
+    },
 }
 
 /// Key source for CLI decryption.
 pub enum DecryptKeySource<'a> {
-    IdentityPath(&'a Path),
+    IdentityPath {
+        path: &'a Path,
+        passphrase: Option<PassphraseSource<'a>>,
+    },
     SymmetricPath(&'a Path),
+    Passphrase(PassphraseSource<'a>),
 }
 
 /// Stream-encrypt from `input` (or stdin) to `output` (or stdout).
@@ -365,6 +441,21 @@ pub fn run_encrypt(
             let pem = Zeroizing::new(fs::read_to_string(path).map_err(io_err)?);
             let sym = Zeroizing::new(decode_symmetric_key(&pem)?);
             prepare_encrypt_header(EncryptKey::Symmetric(&sym), recipe, nonce, &eph_seed)?
+        }
+        EncryptKeySource::Passphrase { source, params } => {
+            let passphrase = read_passphrase(source)?;
+            let mut salt = [0u8; 32];
+            fill_os_random(&mut salt)?;
+            prepare_encrypt_header(
+                EncryptKey::Passphrase {
+                    passphrase,
+                    salt,
+                    params,
+                },
+                recipe,
+                nonce,
+                &eph_seed,
+            )?
         }
     };
 
@@ -416,22 +507,34 @@ pub fn run_decrypt(
     enum LoadedDecryptKey {
         Symmetric(Zeroizing<[u8; 32]>),
         Identity(Box<chaos_kem::SecretKey>),
+        Passphrase(Zeroizing<Vec<u8>>),
     }
 
     let loaded_key = match key_source {
-        DecryptKeySource::IdentityPath(path) => {
+        DecryptKeySource::IdentityPath { path, passphrase } => {
             let pem = Zeroizing::new(fs::read_to_string(path).map_err(io_err)?);
-            LoadedDecryptKey::Identity(Box::new(decode_secret_key(&pem)?))
+            let sk = if is_encrypted_secret_key_pem(&pem) {
+                let pass_src = passphrase.ok_or(CliError::PassphraseRequired)?;
+                let pass_bytes = read_passphrase(pass_src)?;
+                decode_encrypted_secret_key(&pem, &pass_bytes)?
+            } else {
+                decode_secret_key(&pem)?
+            };
+            LoadedDecryptKey::Identity(Box::new(sk))
         }
         DecryptKeySource::SymmetricPath(path) => {
             let pem = Zeroizing::new(fs::read_to_string(path).map_err(io_err)?);
             LoadedDecryptKey::Symmetric(Zeroizing::new(decode_symmetric_key(&pem)?))
+        }
+        DecryptKeySource::Passphrase(pass_src) => {
+            LoadedDecryptKey::Passphrase(read_passphrase(pass_src)?)
         }
     };
 
     let key_ref = match &loaded_key {
         LoadedDecryptKey::Symmetric(sym) => DecryptKey::Symmetric(sym),
         LoadedDecryptKey::Identity(sk) => DecryptKey::Identity(sk),
+        LoadedDecryptKey::Passphrase(pass) => DecryptKey::Passphrase(pass.clone()),
     };
 
     fn decrypt_from_reader<R: Read>(

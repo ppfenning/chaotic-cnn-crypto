@@ -5,11 +5,13 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chaos_cli::wire::{
-    CliError, DecryptKey, EncryptKey, WireHeader, WireMode, decrypt_bytes,
-    encrypt_bytes_with_entropy, inspect_header, parse_map_recipe,
+    CliError, DecryptKey, EncryptKey, PASSPHRASE_CAPSULE_LEN, WireHeader, WireMode, decrypt_bytes,
+    encrypt_bytes_with_entropy, inspect_header, kdf_params_from_mib, parse_map_recipe,
+    resolve_decrypt_key,
 };
-use chaos_core::{CHUNK_SIZE, MapRegistry, TAG_LEN};
+use chaos_core::{CHUNK_SIZE, CoreError, MapRegistry, MemHardParams, TAG_LEN};
 use chaos_kem::{KemMode, keygen_from_seed};
+use zeroize::Zeroizing;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -416,4 +418,396 @@ fn cli_rejects_tamper_truncation_trailing_and_mode_mismatch_without_creating_out
         !sym_mismatch_out.exists(),
         "symmetric mode mismatch must leave no output file at -o"
     );
+}
+
+#[test]
+fn pure_wire_roundtrip_cnn_lwe_pq_hybrid_and_passphrase() {
+    let recipe = parse_map_recipe("henon,ikeda,chirikov").expect("valid recipe");
+    let registry = MapRegistry::default();
+    let nonce = [0x51u8; 24];
+    let eph_seed = [0x73u8; 64];
+    let payload = b"post-quantum and memory-hard passphrase wire contract payload";
+
+    // 1. CnnLwe & PqHybridChaos
+    let pq_modes = [
+        (KemMode::CnnLwe, WireMode::CnnLwe, 1536usize, "cnn-lwe"),
+        (
+            KemMode::PqHybridChaos,
+            WireMode::PqHybridChaos,
+            1952usize,
+            "pq-hybrid-chaos",
+        ),
+    ];
+    for (idx, (kem_mode, wire_mode, cap_len, label)) in pq_modes.into_iter().enumerate() {
+        let mut seed = [0x88u8; 64];
+        seed[0] = idx as u8 + 10;
+        let (pk, sk) = keygen_from_seed(kem_mode, &seed);
+
+        let ct = encrypt_bytes_with_entropy(
+            EncryptKey::Recipient(&pk),
+            &recipe,
+            &registry,
+            nonce,
+            &eph_seed,
+            payload,
+        )
+        .expect("pq encrypt");
+
+        let (hdr, hdr_len) = WireHeader::decode_prefix(&ct).expect("decode pq header");
+        assert_eq!(hdr.mode, wire_mode);
+        assert_eq!(hdr.capsule.len(), cap_len);
+        assert_eq!(hdr.mode.expected_capsule_len(), cap_len);
+        assert_eq!(hdr.encode().expect("re-encode pq header").len(), hdr_len);
+
+        let info = inspect_header(&hdr);
+        assert!(info.contains(label));
+
+        let derived = resolve_decrypt_key(&hdr, DecryptKey::Identity(&sk))
+            .expect("resolve pq decrypt key");
+        assert_eq!(derived.len(), 32);
+
+        let pt = decrypt_bytes(DecryptKey::Identity(&sk), &registry, &ct).expect("pq decrypt");
+        assert_eq!(pt, payload);
+    }
+
+    // 2. Passphrase mode
+    let salt = [0xA5u8; 32];
+    let params = MemHardParams::MIN_TEST;
+    let pass_ct = encrypt_bytes_with_entropy(
+        EncryptKey::Passphrase {
+            passphrase: Zeroizing::new(b"correct horse battery staple".to_vec()),
+            salt,
+            params,
+        },
+        &recipe,
+        &registry,
+        nonce,
+        &eph_seed,
+        payload,
+    )
+    .expect("passphrase encrypt");
+
+    let (pass_hdr, pass_hdr_len) =
+        WireHeader::decode_prefix(&pass_ct).expect("decode passphrase header");
+    assert_eq!(pass_hdr.mode, WireMode::Passphrase);
+    assert_eq!(pass_hdr.capsule.len(), PASSPHRASE_CAPSULE_LEN);
+    assert_eq!(pass_hdr.capsule.len(), 40);
+    assert_eq!(
+        pass_hdr.encode().expect("re-encode passphrase header").len(),
+        pass_hdr_len
+    );
+
+    let pass_info = inspect_header(&pass_hdr);
+    assert!(pass_info.contains("passphrase"));
+    assert!(pass_info.contains("64 KiB"));
+    assert!(pass_info.contains("1 pass"));
+
+    let pass_pt = decrypt_bytes(
+        DecryptKey::Passphrase(Zeroizing::new(b"correct horse battery staple".to_vec())),
+        &registry,
+        &pass_ct,
+    )
+    .expect("passphrase decrypt");
+    assert_eq!(pass_pt, payload);
+
+    // Wrong passphrase -> AuthFailed
+    let wrong = decrypt_bytes(
+        DecryptKey::Passphrase(Zeroizing::new(b"wrong passphrase".to_vec())),
+        &registry,
+        &pass_ct,
+    );
+    assert_eq!(wrong, Err(CliError::Core(CoreError::AuthFailed)));
+
+    // Mode mismatch: Symmetric key against Passphrase ciphertext
+    let sym_key = [0x22u8; 32];
+    assert_eq!(
+        decrypt_bytes(DecryptKey::Symmetric(&sym_key), &registry, &pass_ct),
+        Err(CliError::ModeMismatch)
+    );
+
+    // kdf_params_from_mib validation
+    assert_eq!(
+        kdf_params_from_mib(1),
+        Ok(MemHardParams {
+            m_cost_kib: 1024,
+            t_cost: 2
+        })
+    );
+    assert_eq!(
+        kdf_params_from_mib(64),
+        Ok(MemHardParams {
+            m_cost_kib: 65_536,
+            t_cost: 2
+        })
+    );
+    assert_eq!(
+        kdf_params_from_mib(0),
+        Err(CliError::Core(CoreError::InvalidKdfParams))
+    );
+    assert_eq!(
+        kdf_params_from_mib(3),
+        Err(CliError::Core(CoreError::InvalidKdfParams))
+    );
+}
+
+#[test]
+fn cli_default_pq_hybrid_encrypted_keygen_and_passphrase_errors() {
+    let dir = TempDir::new("pq-enc-key");
+    let bin = env!("CARGO_BIN_EXE_ergodic");
+    let id_base = dir.path.join("pqid");
+    let key_path = dir.path.join("pqid.key");
+    let pub_path = dir.path.join("pqid.pub");
+    let pass_file = dir.path.join("pass.txt");
+    let wrong_pass_file = dir.path.join("wrong-pass.txt");
+
+    // Trailing CRLF must be trimmed when reading --passphrase-file
+    fs::write(&pass_file, b"top-secret-passphrase\r\n").expect("write pass file");
+    fs::write(&wrong_pass_file, b"not-the-right-passphrase\n").expect("write wrong pass file");
+
+    // 1. Keygen with default --kem (must default to pq-hybrid-chaos) + --passphrase-file + --kdf-mib 1
+    let status = Command::new(bin)
+        .args(["keygen", "--kdf-mib", "1", "--passphrase-file"])
+        .arg(&pass_file)
+        .arg("-o")
+        .arg(&id_base)
+        .status()
+        .expect("run default pq keygen");
+    assert!(status.success(), "encrypted pq-hybrid-chaos keygen failed");
+    assert!(key_path.exists());
+    assert!(pub_path.exists());
+
+    let key_pem = fs::read_to_string(&key_path).expect("read encrypted key");
+    assert!(
+        key_pem.contains("-----BEGIN CHAOS ENCRYPTED SECRET KEY-----"),
+        "expected CHAOS ENCRYPTED SECRET KEY header"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&key_path).expect("stat pqid.key").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "encrypted key must have 0o600 permissions");
+    }
+
+    // 2. Encrypt to pqid.pub
+    let payload: Vec<u8> = (0_usize..(80 * 1024))
+        .map(|i| ((i.wrapping_mul(17) ^ (i >> 3)) & 0xFF) as u8)
+        .collect();
+    let in_path = dir.path.join("in.bin");
+    let ct_path = dir.path.join("out.erg");
+    fs::write(&in_path, &payload).expect("write input");
+
+    let status = Command::new(bin)
+        .args(["encrypt", "--recipient"])
+        .arg(&pub_path)
+        .arg("-i")
+        .arg(&in_path)
+        .arg("-o")
+        .arg(&ct_path)
+        .status()
+        .expect("encrypt to pq-hybrid-chaos");
+    assert!(status.success(), "encrypt to pq-hybrid-chaos failed");
+
+    // 3. Inspect verifies pq-hybrid-chaos mode and 1952-byte capsule
+    let inspect_out = Command::new(bin)
+        .args(["inspect", "-i"])
+        .arg(&ct_path)
+        .output()
+        .expect("inspect pq ciphertext");
+    assert!(inspect_out.status.success());
+    let inspect_text = String::from_utf8(inspect_out.stdout).expect("utf8 inspect");
+    assert!(inspect_text.contains("Mode: pq-hybrid-chaos"));
+    assert!(inspect_text.contains("Capsule: 1952 bytes"));
+
+    // 4. Decrypt without passphrase -> fails with clear error and leaves no output file
+    let missing_out = dir.path.join("missing.out");
+    let missing_res = Command::new(bin)
+        .args(["decrypt", "--identity"])
+        .arg(&key_path)
+        .arg("-i")
+        .arg(&ct_path)
+        .arg("-o")
+        .arg(&missing_out)
+        .output()
+        .expect("decrypt without passphrase");
+    assert!(!missing_res.status.success());
+    let missing_stderr = String::from_utf8(missing_res.stderr).expect("utf8 stderr");
+    assert!(
+        missing_stderr.contains("secret key is passphrase-encrypted; supply --passphrase-file or --passphrase-env"),
+        "unexpected stderr: {missing_stderr}"
+    );
+    assert!(!missing_out.exists(), "missing passphrase must leave no output file");
+
+    // 5. Decrypt with wrong passphrase -> fails and leaves no output file
+    let wrong_out = dir.path.join("wrong.out");
+    let wrong_res = Command::new(bin)
+        .args(["decrypt", "--identity"])
+        .arg(&key_path)
+        .arg("--passphrase-file")
+        .arg(&wrong_pass_file)
+        .arg("-i")
+        .arg(&ct_path)
+        .arg("-o")
+        .arg(&wrong_out)
+        .output()
+        .expect("decrypt with wrong passphrase");
+    assert!(!wrong_res.status.success());
+    assert!(!wrong_out.exists(), "wrong passphrase must leave no output file");
+
+    // 6. Decrypt with --passphrase-file -> succeeds
+    let dec_file_out = dir.path.join("dec_file.bin");
+    let status = Command::new(bin)
+        .args(["decrypt", "--identity"])
+        .arg(&key_path)
+        .arg("--passphrase-file")
+        .arg(&pass_file)
+        .arg("-i")
+        .arg(&ct_path)
+        .arg("-o")
+        .arg(&dec_file_out)
+        .status()
+        .expect("decrypt with passphrase file");
+    assert!(status.success());
+    assert_eq!(fs::read(&dec_file_out).expect("read dec_file"), payload);
+
+    // 7. Decrypt with --passphrase-env -> succeeds (proves CRLF was trimmed from pass.txt)
+    let dec_env_out = dir.path.join("dec_env.bin");
+    let status = Command::new(bin)
+        .env("ERGODIC_TEST_PASS", "top-secret-passphrase")
+        .args(["decrypt", "--identity"])
+        .arg(&key_path)
+        .args(["--passphrase-env", "ERGODIC_TEST_PASS", "-i"])
+        .arg(&ct_path)
+        .arg("-o")
+        .arg(&dec_env_out)
+        .status()
+        .expect("decrypt with passphrase env");
+    assert!(status.success());
+    assert_eq!(fs::read(&dec_env_out).expect("read dec_env"), payload);
+}
+
+#[test]
+fn cli_keyfile_free_passphrase_encrypt_inspect_decrypt_and_pipes() {
+    let dir = TempDir::new("passphrase-mode");
+    let bin = env!("CARGO_BIN_EXE_ergodic");
+    let pass_file = dir.path.join("pw.txt");
+    fs::write(&pass_file, b"keyfile-free-passphrase\n").expect("write pw.txt");
+
+    let payload: Vec<u8> = (0_usize..(70 * 1024))
+        .map(|i| ((i.wrapping_mul(53) ^ (i >> 4)) & 0xFF) as u8)
+        .collect();
+    let in_path = dir.path.join("plain.bin");
+    let ct_path = dir.path.join("pass.erg");
+    let out_path = dir.path.join("recovered.bin");
+    fs::write(&in_path, &payload).expect("write plain.bin");
+
+    // 1. Encrypt with --passphrase-file and --kdf-mib 1
+    let status = Command::new(bin)
+        .args(["encrypt", "--kdf-mib", "1", "--passphrase-file"])
+        .arg(&pass_file)
+        .arg("-i")
+        .arg(&in_path)
+        .arg("-o")
+        .arg(&ct_path)
+        .status()
+        .expect("encrypt with passphrase-file");
+    assert!(status.success(), "passphrase-file encrypt failed");
+
+    // 2. Inspect shows passphrase mode + KDF MiB & passes
+    let inspect_out = Command::new(bin)
+        .args(["inspect", "-i"])
+        .arg(&ct_path)
+        .output()
+        .expect("inspect passphrase ciphertext");
+    assert!(inspect_out.status.success());
+    let inspect_text = String::from_utf8(inspect_out.stdout).expect("utf8 inspect");
+    assert!(inspect_text.contains("Mode: passphrase"));
+    assert!(inspect_text.contains("Capsule: 40 bytes"));
+    assert!(inspect_text.contains("1 MiB"));
+    assert!(inspect_text.contains("2 passes"));
+
+    // 3. Decrypt with --passphrase-env (matching trimmed passphrase)
+    let status = Command::new(bin)
+        .env("ERGODIC_FREE_PASS", "keyfile-free-passphrase")
+        .args(["decrypt", "--passphrase-env", "ERGODIC_FREE_PASS", "-i"])
+        .arg(&ct_path)
+        .arg("-o")
+        .arg(&out_path)
+        .status()
+        .expect("decrypt with passphrase-env");
+    assert!(status.success(), "passphrase-env decrypt failed");
+    assert_eq!(fs::read(&out_path).expect("read recovered"), payload);
+
+    // 4. Wrong passphrase on standalone passphrase ciphertext leaves no output file
+    let bad_out = dir.path.join("bad.out");
+    let bad_status = Command::new(bin)
+        .env("ERGODIC_FREE_PASS", "wrong-pass")
+        .args(["decrypt", "--passphrase-env", "ERGODIC_FREE_PASS", "-i"])
+        .arg(&ct_path)
+        .arg("-o")
+        .arg(&bad_out)
+        .status()
+        .expect("decrypt with wrong passphrase-env");
+    assert!(!bad_status.success());
+    assert!(!bad_out.exists(), "failed passphrase decrypt must leave no output file");
+
+    // 5. Stdin/stdout pipe round-trip with --passphrase-env
+    let pipe_payload = vec![0xCDu8; CHUNK_SIZE + 123];
+    let mut enc_child = Command::new(bin)
+        .env("ERGODIC_PIPE_PASS", "stream-secret-42")
+        .args([
+            "encrypt",
+            "--kdf-mib",
+            "1",
+            "--passphrase-env",
+            "ERGODIC_PIPE_PASS",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn passphrase pipe encrypt");
+    enc_child
+        .stdin
+        .take()
+        .expect("enc stdin")
+        .write_all(&pipe_payload)
+        .expect("write pipe plaintext");
+    let enc_out = enc_child.wait_with_output().expect("wait pipe encrypt");
+    assert!(enc_out.status.success(), "passphrase pipe encrypt failed");
+
+    let mut dec_child = Command::new(bin)
+        .env("ERGODIC_PIPE_PASS", "stream-secret-42")
+        .args(["decrypt", "--passphrase-env", "ERGODIC_PIPE_PASS"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn passphrase pipe decrypt");
+    dec_child
+        .stdin
+        .take()
+        .expect("dec stdin")
+        .write_all(&enc_out.stdout)
+        .expect("write pipe ciphertext");
+    let dec_out = dec_child.wait_with_output().expect("wait pipe decrypt");
+    assert!(dec_out.status.success(), "passphrase pipe decrypt failed");
+    assert_eq!(dec_out.stdout, pipe_payload);
+
+    // 6. Invalid --kdf-mib (non-power-of-two) is rejected cleanly
+    let invalid_kdf = Command::new(bin)
+        .env("ERGODIC_PIPE_PASS", "stream-secret-42")
+        .args([
+            "encrypt",
+            "--kdf-mib",
+            "3",
+            "--passphrase-env",
+            "ERGODIC_PIPE_PASS",
+            "-i",
+        ])
+        .arg(&in_path)
+        .arg("-o")
+        .arg(dir.path.join("never.erg"))
+        .status()
+        .expect("encrypt with invalid kdf-mib");
+    assert!(!invalid_kdf.success(), "non-power-of-two --kdf-mib must fail");
+    assert!(!dir.path.join("never.erg").exists());
 }
