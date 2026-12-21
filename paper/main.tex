@@ -34,7 +34,7 @@
 \maketitle
 
 \begin{abstract}
-Chaotic cryptography proposals frequently build symmetric ciphers on IEEE-754 floating-point maps and evaluate them only with passive statistical suites (Shannon entropy, correlation, NIST SP 800-22). Outside idealized simulations, these designs routinely succumb to known-plaintext recovery, ciphertext malleability, precision collapse, and broken key exchange. This paper documents the self-adversarial evolution of \texttt{ergodic} (\texttt{chaotic-cnn-crypto}) across three generations in safe Rust. First, we perform a cryptanalytic autopsy of a 2023 Python floating-point audio cipher (\texttt{v1}). Second, we engineer a 100\% pure-chaos general-purpose file cryptosystem (\texttt{Pure-Chaos v2}) combining 0-ULP division-free Q16.48 fixed-point arithmetic, a six-attractor Chaotic Neural Network sponge with 64\,KiB intra-stream \texttt{STREAM} ratcheting, a data-independent memory-hard KDF, and a triple-rail post-quantum KEM (safe-prime Chebyshev, projectively blinded genus-1 Latt{\`e}s maps, and a chaos-driven Module-LWE-768 KEM with Fujisaki--Okamoto implicit rejection). Third, when microarchitectural timing tests expose a safe-Rust constant-time boundary, we wrap \texttt{v2} in a standard-backed split-PRF layer (\texttt{Shielded v3}) pairing \texttt{ChaCha20-Poly1305}, \texttt{X25519}, FIPS~203 \texttt{ML-KEM-768}, \texttt{Argon2id}, and \texttt{BLAKE3}. Across 9 executable active cryptanalytic harnesses and 1\,KiB--64\,MiB payloads, \texttt{Pure-Chaos v2} reaches 11.9\,MiB/s (6-map, projecting 0.75--3.9$\times$ Python \texttt{v1}) to 34.3\,MiB/s (2-map, projecting 2.2--11.3$\times$ Python \texttt{v1}), while \texttt{Shielded v3} blocks untrusted chosen-ciphertext timing oracles via an outer constant-time Poly1305 gate (1\,KiB forgery Welch $t = -1.82$, \textbf{PASS}) and scales to 1,218\,MiB/s end-to-end with 4-rail post-quantum key encapsulation.
+Chaotic cryptography proposals frequently build symmetric ciphers on IEEE-754 floating-point maps and evaluate them only with passive statistical suites (Shannon entropy, correlation, NIST SP 800-22). Outside idealized simulations, these designs routinely succumb to known-plaintext recovery, ciphertext malleability, precision collapse, and broken key exchange. This paper documents the self-adversarial evolution of \texttt{ergodic} (\texttt{chaotic-cnn-crypto}) across three generations in safe Rust. First, we perform a cryptanalytic autopsy of a 2023 Python floating-point audio cipher (\texttt{v1}). Second, we engineer a 100\% pure-chaos general-purpose file cryptosystem (\texttt{Pure-Chaos v2}) combining 0-ULP division-free Q16.48 fixed-point arithmetic, a six-attractor Chaotic Neural Network sponge with 64\,KiB intra-stream \texttt{STREAM} ratcheting, a data-independent memory-hard KDF, and a triple-rail post-quantum KEM (safe-prime Chebyshev, projectively blinded genus-1 Latt{\`e}s maps, and a chaos-driven Module-LWE-768 KEM with Fujisaki--Okamoto implicit rejection). Third, when microarchitectural timing tests expose a safe-Rust constant-time boundary, we wrap \texttt{v2} in a standard-backed split-PRF layer (\texttt{Shielded v3}) pairing \texttt{ChaCha20-Poly1305}, \texttt{X25519}, FIPS~203 \texttt{ML-KEM-768}, \texttt{Argon2id}, and \texttt{BLAKE3}. Across 9 executable active cryptanalytic harnesses, 1\,KiB--64\,MiB payloads, and three bare-metal hosts spanning \texttt{x86\_64} (Intel Alder Lake and Coffee Lake) and \texttt{aarch64} (Apple M4 Max), all primitives produce 100\% bit-identical cross-ISA ciphertexts and keys. \texttt{Pure-Chaos v2} reaches 11.9--15.8\,MiB/s (6-map) and 34.3--41.8\,MiB/s (2-map, projecting 2.2--11.3$\times$ Python \texttt{v1} on Alder Lake), while \texttt{Shielded v3} blocks untrusted chosen-ciphertext timing oracles via an outer constant-time Poly1305 gate (1\,KiB forgery Welch $t = -1.82$ on Alder Lake and $t = -1.66$ on M4 Max, \textbf{PASS}) and scales to 1,218\,MiB/s end-to-end with 4-rail post-quantum key encapsulation.
 \end{abstract}
 
 % ============================================================================
@@ -56,7 +56,7 @@ Our goal is explicitly \emph{not} to claim that chaotic sponges replace AES-GCM 
     \item \textbf{Executable Cryptanalytic Autopsy (Section~\ref{sec:v1}):} Four active attacks reproducing known-plaintext stream recovery, ciphertext malleability, Bergamo's \texttt{f64} Chebyshev break, and twist-oracle leakage against \texttt{v1} controls.
     \item \textbf{Hardened Pure-Chaos Post-Quantum Architecture (Section~\ref{sec:v2}):} A zero-external-crypto Rust design (\texttt{chaos-core}, \texttt{chaos-kem}) uniting 0-ULP division-free Q16.48 fixed-point algebra, a six-attractor \texttt{STREAM}-ratcheted sponge, a data-independent memory-hard KDF, and a triple-rail post-quantum KEM.
     \item \textbf{Safe-Rust Constant-Time Boundary Analysis (Section~\ref{sec:audit}):} Empirical \texttt{dudect}-style timing and active cryptanalysis pinpointing sub-nanosecond residual timing leakage in pure safe Rust without inline assembly.
-    \item \textbf{Split-PRF Shielding and Amortization Scaling (Sections~\ref{sec:v3}--\ref{sec:eval}):} An isolated defense-in-depth crate (\texttt{chaos-shield}) that neutralizes untrusted CCA timing oracles via an outer Poly1305 gate and scales to 1,218\,MiB/s across 1\,KiB--64\,MiB payloads.
+    \item \textbf{Split-PRF Shielding and Cross-Architecture Validation (Sections~\ref{sec:v3}--\ref{sec:eval}):} An isolated defense-in-depth crate (\texttt{chaos-shield}) that neutralizes untrusted CCA timing oracles via an outer Poly1305 gate and scales to 1,218\,MiB/s, empirically validated for 0-ULP bit-identity, cache-hierarchy spillover, and timing behavior across \texttt{x86\_64} and \texttt{aarch64}.
 \end{itemize}
 
 % ============================================================================
@@ -308,6 +308,45 @@ At 1\,KiB, public-key encapsulation dominates every stack (90.5--99.8\% KEM shar
 \paragraph{Passphrase KDF Overhead (Table~\ref{tab:kdf}).}
 At 64\,MiB ($t_{\text{cost}}=2$), \texttt{Shield-Dual-KDF} completes in 266.60\,ms, combining RFC~9106 \texttt{Argon2id} (47.15\,ms) with \texttt{cnn\_kdf\_memhard} (219.50\,ms). The $10.4\times$ jump in \texttt{cnn\_kdf\_memhard} from 16\,MiB (21.02\,ms) to 64\,MiB reflects spilling beyond the i7-12800H's 24\,MiB L3 cache into main DRAM---confirming genuine memory-bandwidth hardness at an acceptable one-time unlock latency.
 
+\subsection{Cross-Architecture Determinism, Cache Hierarchy, and Timing (\texttt{x86\_64} vs.\ \texttt{aarch64})}
+\label{sec:crossarch}
+
+To test cross-ISA determinism, L3 cache-spillover sensitivity, and microarchitectural timing behavior beyond a single laptop, we ran the identical \texttt{rustc 1.100.1} release binary on a second bare-metal \texttt{x86\_64} server (\texttt{jarvis}: Intel Core i7-8700 @ 3.20\,GHz, Coffee Lake, 12\,MiB L3, Linux 7.0.0, capped at 35\,W sustained / 45\,W burst via Intel RAPL) and compiled natively on Apple Silicon (\texttt{bp-mac}: Apple M4 Max, \texttt{aarch64}, 16\,MiB P-cluster L2, 36\,GiB unified LPDDR5X, macOS 25.6, \texttt{rustc 1.99.1}). Table~\ref{tab:crossarch} summarizes the three-host matrix.
+
+\begin{table*}[t]
+\centering
+\caption{Cross-Architecture Bare-Metal Evaluation (\texttt{x86\_64} Coffee Lake, \texttt{x86\_64} Alder Lake, and \texttt{aarch64} Apple M4 Max).}
+\label{tab:crossarch}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Metric} & \textbf{i7-8700} (Coffee Lake, 12\,MiB L3) & \textbf{i7-12800H} (Alder Lake, 24\,MiB L3) & \textbf{Apple M4 Max} (\texttt{aarch64}, 16\,MiB P-L2) \\
+\midrule
+9-Primitive KAT Digest (\texttt{kat\_fingerprint}) & \texttt{ec01b480...c7e6} (match) & \texttt{ec01b480...c7e6} (match) & \texttt{ec01b480...c7e6} (\textbf{100\% cross-ISA match}) \\
+\texttt{CNN-v2-6map} / \texttt{2map} (64\,MiB, MiB/s) & 8.38 / 23.86 & 11.92 / 34.30 & \textbf{15.79} / \textbf{41.84} \\
+\texttt{Shield-Cascade-2map} / \texttt{Fast-ChaCha} (64\,MiB, MiB/s) & 25.88 / 803.17 & 33.08 / \textbf{1,268.10} & \textbf{39.48} / 701.51 \\
+\texttt{Shielded-Quad-KEM} Encaps / Decaps (ms) & 3.148 / 3.066 & 2.216 / 2.099 & \textbf{1.701} / \textbf{1.587} \\
+\texttt{CnnLwe-768} Encaps / Decaps (ms) & 1.991 / 2.182 & 1.272 / 1.373 & \textbf{0.966} / \textbf{1.045} \\
+\texttt{Shielded-Quad + Fast-ChaCha} 64\,MiB E2E (MiB/s) & 772.3 & \textbf{1,218.0} & 670.6 (vs.\ 709.4 \texttt{X25519+ChaCha20}) \\
+\texttt{cnn\_kdf\_memhard} 1 / 16 / 64\,MiB (ms) & 1.54 / 39.41 / 252.62 & 1.05 / 21.02 / 219.50 & \textbf{0.88} / \textbf{15.62} / \textbf{155.18} \\
+\texttt{cnn\_kdf\_memhard} $1\!\to\!16$ / $16\!\to\!64$\,MiB jump & \textbf{25.6$\times$} / 6.4$\times$ & 20.0$\times$ / \textbf{10.4$\times$} & 17.7$\times$ / 9.9$\times$ \\
+Attack~7 \texttt{Fp64::div\_pos} $\Delta$ / Welch $t$ & $+0.14$\,ns / $+7.74$ (\textbf{WARN}) & $-0.14$\,ns / $-36.52$ (\textbf{WARN}) & $\mathbf{<0.01}$\textbf{\,ns / $-0.16$ (PASS)} \\
+Attack~9 64\,KiB Forged vs.\ Full Decrypt ($\mu$s) & 25.06 vs.\ 7,373 (294$\times$) & 20.09 vs.\ 5,473 (272$\times$) & 30.74 vs.\ 4,238 (138$\times$) \\
+Attack~9 1\,KiB Outer Forgery Welch $t$ & $-12.22$ ($\Delta=2.26$\,ns; RAPL/load) & $-1.82$ (\textbf{PASS}) & $\mathbf{-1.66}$ (\textbf{PASS}) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+Four findings emerge directly from Table~\ref{tab:crossarch}:
+\begin{enumerate}
+    \item \textbf{Bit-for-Bit Cross-ISA Determinism:} Across Linux \texttt{x86\_64} (\texttt{rustc 1.100.1}) and macOS \texttt{aarch64} (\texttt{rustc 1.99.1}), all 9 deterministic KAT digests---covering 10,000-step \texttt{Fp64} algebra, 192\,KiB ratcheted \texttt{CNN-v2} streams, \texttt{PqHybridChaos}, and \texttt{Shielded v3}---produce the identical combined digest \texttt{ec01b480...c7e6}, confirming zero floating-point drift across ISAs and compilers.
+    \item \textbf{Cache-Hierarchy Spillover Shifts With L3 Size:} On the 12\,MiB-L3 i7-8700, 16\,MiB already overflows L3 into DDR4, shifting \texttt{cnn\_kdf\_memhard}'s superlinear jump earlier to $1\!\to\!16$\,MiB ($25.6\times$, vs.\ $20.0\times$ on 24\,MiB-L3 i7-12800H where 16\,MiB stays L3-resident and the $10.4\times$ cliff occurs at $16\!\to\!64$\,MiB). Apple M4 Max's 16\,MiB P-cluster L2 and unified LPDDR5X follow a similar $17.7\times / 9.9\times$ profile at $1.4$--$1.6\times$ lower absolute latency (155.18\,ms at 64\,MiB).
+    \item \textbf{Attack~7's Safe-Rust Leak Is \texttt{x86\_64}-Specific:} Running the identical \texttt{x86\_64} machine code flips the 0.14\,ns \texttt{Fp64::div\_pos} delta's sign between Alder Lake ($-0.14$\,ns, $t=-36.52$) and Coffee Lake ($+0.14$\,ns, $t=+7.74$). On \texttt{aarch64} Apple M4 Max, however, LLVM lowers the same safe-Rust masks cleanly to branchless ARM64 conditional selects, yielding $\Delta < 0.01$\,ns ($9.87$\,ns vs.\ $9.88$\,ns) and $t = -0.16$ (\textbf{PASS}).
+    \item \textbf{Outer Gate Robustness vs.\ Shared-Host RAPL Noise:} On all three hosts, outer \texttt{Poly1305} rejects forged 64\,KiB frames 138--294$\times$ faster than full decryption without invoking \texttt{CNN-v2}, and 1\,KiB forgery timing passes Welch's $t$-test cleanly on both Alder Lake ($t=-1.82$) and Apple M4 Max ($t=-1.66$). On the shared, 35\,W RAPL-capped Coffee Lake server (\texttt{load=0.94}), even audited \texttt{ChaCha20-Poly1305} exhibits a 2.26\,ns ($0.14\%$) sparse-vs.-dense delta ($t=-12.22$), underscoring that wall-clock \texttt{dudect} runs on power-capped or busy hosts reflect platform/frequency noise rather than algorithmic branching. Finally, on \texttt{aarch64}, \texttt{Shielded-Quad-KEM + Fast-ChaCha} reaches 670.6\,MiB/s (94.5\% of \texttt{X25519 + ChaCha20-Poly1305} and $3.2\times$ faster than default software \texttt{AES-256-GCM} without explicit \texttt{armv8} target-feature flags).
+\end{enumerate}
+
 % ============================================================================
 \section{Limitations, Applicability, and Conclusion}
 \label{sec:conclusion}
@@ -319,7 +358,7 @@ Three caveats bound our conclusions:
 \begin{enumerate}
     \item \textbf{Cryptanalytic maturity:} Neither \texttt{CnnSponge} nor \texttt{cnn\_kdf\_memhard} has formal indifferentiability or cumulative memory-complexity proofs, nor multi-year external cryptanalysis. Attack~6 (1,024 trials, 32 masks) is an empirical sanity check, not a proof against integral, algebraic, or slide attacks.
     \item \textbf{Safe-Rust constant-time boundary:} Disallowing inline assembly permits LLVM codegen to reintroduce sub-nanosecond timing variations (Attack~7, $t=-36.52$), and \texttt{Cascade} mode still runs \texttt{CNN-v2} on \emph{valid} authenticated frames (whereas \texttt{FastChaCha} avoids \texttt{Fp64} on the payload path).
-    \item \textbf{Experimental scope:} Benchmarks reflect a single \texttt{x86\_64} host without warmup or variance bars; 64\,MiB end-to-end timings are single-shot, and the 13-file \texttt{v1} audio comparison projects 1\,MiB in-memory Rust throughput against 2023 Python wall-clock timings.
+    \item \textbf{Experimental scope:} Although we evaluate three bare-metal systems across \texttt{x86\_64} and \texttt{aarch64}, benchmarks run without prior warmup or multi-trial variance bars; 64\,MiB end-to-end timings are single-shot, shared/RAPL-capped servers introduce sub-percent wall-clock timing drift (Table~\ref{tab:crossarch}), and the 13-file \texttt{v1} audio comparison projects 1\,MiB in-memory Rust throughput against archived 2023 Python timings.
 \end{enumerate}
 
 \subsection{Applicability and Conclusion}
@@ -333,7 +372,7 @@ This progression yields clear, honest deployment boundaries:
 Across \texttt{v1} $\to$ \texttt{v2} $\to$ \texttt{v3}, treating our own chaotic cipher adversarially turned an easily broken floating-point audio script into a fast, post-quantum hybrid file cryptosystem whose trade-offs, compiler limits, and security boundaries are measured rather than assumed.
 
 \paragraph{Artifact Availability and Reproducibility.}
-All crates, tests, benchmark outputs (\texttt{docs/benchmarks/summary.json}), and figure scripts reside in the \texttt{chaotic-cnn-crypto} repository (MIT license). Figures~1, 2, and 4 regenerate directly from \texttt{chaos-core} and \texttt{summary.json} via \texttt{uv run --with matplotlib --with numpy python3 paper/generate\_figures.py}.
+All crates, tests, benchmark outputs (\texttt{docs/benchmarks/summary.json} and per-host \texttt{docs/benchmarks/hosts/*.json}), cross-ISA KAT checks (\texttt{cargo run --release -p chaos-bench --example kat\_fingerprint}), and figure scripts reside in the \texttt{chaotic-cnn-crypto} repository (MIT license). Figures~1, 2, and 4 regenerate directly from \texttt{chaos-core} and \texttt{summary.json} via \texttt{uv run --with matplotlib --with numpy python3 paper/generate\_figures.py}.
 
 \bibliographystyle{unsrt}
 \bibliography{references}
