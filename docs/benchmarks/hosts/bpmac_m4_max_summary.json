@@ -927,9 +927,9 @@
   },
   "attack_7_timing": {
     "samples_per_class": 500,
-    "sparse_mean_ns": 9.874078947368421,
-    "dense_mean_ns": 9.876743421052632,
-    "welch_t_statistic": -0.1633193034827499,
+    "sparse_mean_ns": 22.459046052631578,
+    "dense_mean_ns": 22.413684210526316,
+    "welch_t_statistic": 0.4790518761303202,
     "constant_time_div_pass": true,
     "blinding_trials": 16,
     "distinct_blind_factors": 16,
