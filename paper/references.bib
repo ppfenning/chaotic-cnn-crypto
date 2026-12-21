@@ -1,6 +1,6 @@
 @unpublished{pfenning2023cnn,
   author = {Patrick Pfenning},
-  title  = {Symmetric Encryption via Chaotic Neural Networks: Audio Encryption via Coupled Chaotic Maps},
+  title  = {Symmetric Encryption via {Chaotic Neural Networks}: Audio Encryption via Coupled Chaotic Maps},
   year   = {2023},
   month  = aug,
   note   = {Unpublished manuscript and open-source prototype, \url{https://github.com/ppfenning/Symmetric-Encryption-via-CNN} (commit \texttt{c776ad1})}
@@ -46,6 +46,23 @@
   year    = {1979}
 }
 
+@article{may1976logistic,
+  author  = {Robert M. May},
+  title   = {Simple Mathematical Models with Very Complicated Dynamics},
+  journal = {Nature},
+  volume  = {261},
+  number  = {5560},
+  pages   = {459--467},
+  year    = {1976}
+}
+
+@book{nusse1994dynamics,
+  author    = {Helena E. Nusse and James A. Yorke},
+  title     = {Dynamics: Numerical Explorations},
+  publisher = {Springer-Verlag},
+  year      = {1994}
+}
+
 @article{alvarez2006requirements,
   author  = {Gonzalo {\'A}lvarez and Shujun Li},
   title   = {Some Basic Cryptographic Requirements for Chaos-Based Cryptosystems},
@@ -66,18 +83,19 @@
   year    = {2018}
 }
 
-@article{kocarev2003public,
-  author  = {Ljupco Kocarev and Zarko Tasev},
-  title   = {Public-Key Encryption Based on Chebyshev Maps},
-  journal = {Proceedings of the 2003 International Symposium on Circuits and Systems (ISCAS)},
-  volume  = {3},
-  pages   = {III-28--III-31},
-  year    = {2003}
+@inproceedings{kocarev2003public,
+  author    = {Ljupco Kocarev and Zarko Tasev},
+  title     = {Public-Key Encryption Based on {Chebyshev} Maps},
+  booktitle = {Proceedings of the 2003 IEEE International Symposium on Circuits and Systems (ISCAS)},
+  volume    = {3},
+  pages     = {III-28--III-31},
+  publisher = {IEEE},
+  year      = {2003}
 }
 
 @article{bergamo2005security,
   author  = {Pina Bergamo and Paolo D'Arco and Alfredo De Santis and Ljupco Kocarev},
-  title   = {Security of Public-Key Cryptosystems Based on Chebyshev Polynomials},
+  title   = {Security of Public-Key Cryptosystems Based on {Chebyshev} Polynomials},
   journal = {IEEE Transactions on Circuits and Systems I: Regular Papers},
   volume  = {52},
   number  = {7},
@@ -87,7 +105,7 @@
 
 @article{lattes1918,
   author  = {Samuel Latt{\`e}s},
-  title   = {Sur l'it{\'e}ration des substitutions rationnelles et les fonctions de Poincar{\'e}},
+  title   = {Sur l'it{\'e}ration des substitutions rationnelles et les fonctions de {Poincar{\'e}}},
   journal = {Comptes Rendus de l'Acad{\'e}mie des Sciences},
   volume  = {166},
   pages   = {26--28},
@@ -96,13 +114,24 @@
 
 @incollection{milnor2006lattes,
   author    = {John Milnor},
-  title     = {On Latt{\`e}s Maps},
+  title     = {On {Latt{\`e}s} Maps},
   booktitle = {Dynamics on the Riemann Sphere: A Bodil Branner Festschrift},
   editor    = {Poul Hjorth and Carsten L. Petersen},
   publisher = {European Mathematical Society},
   pages     = {9--43},
   year      = {2006},
   note      = {arXiv:math/0402147}
+}
+
+@inproceedings{bertoni2011duplex,
+  author    = {Guido Bertoni and Joan Daemen and Micha{\"e}l Peeters and Gilles Van Assche},
+  title     = {Duplexing the Sponge: Single-Pass Authenticated Encryption and Other Applications},
+  booktitle = {Selected Areas in Cryptography (SAC 2011)},
+  series    = {LNCS},
+  volume    = {7118},
+  pages     = {320--337},
+  publisher = {Springer},
+  year      = {2012}
 }
 
 @inproceedings{hoang2015stream,
@@ -121,6 +150,7 @@
   title     = {Argon2: New Generation of Memory-Hard Functions for Password Hashing and Other Applications},
   booktitle = {IEEE European Symposium on Security and Privacy (EuroS\&P)},
   pages     = {292--302},
+  publisher = {IEEE},
   year      = {2016},
   note      = {Standardized as RFC 9106}
 }
@@ -130,7 +160,16 @@
   title     = {{CRYSTALS-Kyber}: A {CCA}-Secure Module-Lattice-Based {KEM}},
   booktitle = {IEEE European Symposium on Security and Privacy (EuroS\&P)},
   pages     = {353--367},
+  publisher = {IEEE},
   year      = {2018}
+}
+
+@inproceedings{alkim2016newhope,
+  author    = {Erdem Alkim and L{\'e}o Ducas and Thomas P{\"o}ppelmann and Peter Schwabe},
+  title     = {Post-Quantum Key Exchange---A New Hope},
+  booktitle = {25th USENIX Security Symposium},
+  pages     = {327--343},
+  year      = {2016}
 }
 
 @techreport{nist2024fips203,
@@ -152,6 +191,28 @@
   year      = {1999}
 }
 
+@inproceedings{hofheinz2017fo,
+  author    = {Dennis Hofheinz and Kathrin H{\"o}velmanns and Eike Kiltz},
+  title     = {A Modular Analysis of the {Fujisaki--Okamoto} Transformation},
+  booktitle = {Theory of Cryptography (TCC 2017)},
+  series    = {LNCS},
+  volume    = {10677},
+  pages     = {341--371},
+  publisher = {Springer},
+  year      = {2017}
+}
+
+@inproceedings{giacon2018kem,
+  author    = {Federico Giacon and Felix Heuer and Bertram Poettering},
+  title     = {{KEM} Combiners},
+  booktitle = {Public-Key Cryptography --- PKC 2018},
+  series    = {LNCS},
+  volume    = {10769},
+  pages     = {190--218},
+  publisher = {Springer},
+  year      = {2018}
+}
+
 @article{massey1993cascade,
   author  = {Ueli M. Maurer and James L. Massey},
   title   = {Cascade Ciphers: The Importance of Being First},
@@ -167,6 +228,7 @@
   title     = {Dude, Is My Code Constant Time?},
   booktitle = {Design, Automation \& Test in Europe Conference \& Exhibition (DATE)},
   pages     = {1697--1702},
+  publisher = {IEEE},
   year      = {2017}
 }
 
@@ -176,4 +238,32 @@
   institution = {National Institute of Standards and Technology},
   number      = {SP 800-22 Rev. 1a},
   year        = {2010}
+}
+
+@misc{rfc3526,
+  author       = {Tero Kivinen and Mika Kojo},
+  title        = {More Modular Exponential ({MODP}) {Diffie--Hellman} Groups for Internet Key Exchange ({IKE})},
+  howpublished = {RFC 3526},
+  year         = {2003}
+}
+
+@misc{rfc7748,
+  author       = {Adam Langley and Mike Hamburg and Sean Turner},
+  title        = {Elliptic Curves for Security},
+  howpublished = {RFC 7748},
+  year         = {2016}
+}
+
+@misc{rfc8439,
+  author       = {Yoav Nir and Adam Langley},
+  title        = {{ChaCha20} and {Poly1305} for {IETF} Protocols},
+  howpublished = {RFC 8439},
+  year         = {2018}
+}
+
+@misc{oconnor2020blake3,
+  author = {Jack O'Connor and Jean-Philippe Aumasson and Samuel Neves and Zooko Wilcox-O'Hearn},
+  title  = {{BLAKE3}: One Function, Fast Everywhere},
+  year   = {2020},
+  note   = {\url{https://github.com/BLAKE3-team/BLAKE3-specs}}
 }
