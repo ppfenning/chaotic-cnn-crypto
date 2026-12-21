@@ -27,6 +27,8 @@ struct Cli {
 enum CliKem {
     #[value(name = "pq-hybrid-chaos")]
     PqHybridChaos,
+    #[value(name = "shielded-pq")]
+    ShieldedPq,
     #[value(name = "cnn-lwe")]
     CnnLwe,
     #[value(name = "hybrid-chaos")]
@@ -43,6 +45,7 @@ impl From<CliKem> for KeygenMode {
     fn from(value: CliKem) -> Self {
         match value {
             CliKem::PqHybridChaos => Self::Kem(KemMode::PqHybridChaos),
+            CliKem::ShieldedPq => Self::ShieldedPq,
             CliKem::CnnLwe => Self::Kem(KemMode::CnnLwe),
             CliKem::HybridChaos => Self::Kem(KemMode::HybridChaos),
             CliKem::Chebyshev => Self::Kem(KemMode::Chebyshev),
@@ -119,6 +122,14 @@ enum Commands {
         /// Memory-hard KDF arena size in MiB (power of two, min 1, default 64).
         #[arg(long = "kdf-mib", default_value_t = 64)]
         kdf_mib: u32,
+
+        /// Enable Shielded v3 defense-in-depth (Argon2id + cnn_kdf_memhard & ChaCha20-Poly1305 cascade).
+        #[arg(long = "shielded")]
+        shielded: bool,
+
+        /// Use the fast single-pass ChaCha20-Poly1305 stream (dual-PRF keyed) for shielded modes.
+        #[arg(long = "fast-stream")]
+        fast_stream: bool,
 
         /// Comma-separated chaotic map recipe (default: henon,ikeda,lorenz,tinkerbell,logistic,chirikov).
         #[arg(long = "maps")]
@@ -221,6 +232,8 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             passphrase_file,
             passphrase_env,
             kdf_mib,
+            shielded,
+            fast_stream,
             maps,
             input,
             output,
@@ -233,11 +246,24 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 resolve_passphrase_source(passphrase_file.as_deref(), passphrase_env.as_deref())?;
             let key_source = match (recipient.as_deref(), symmetric, key_file.as_deref(), pass_src)
             {
-                (Some(pub_path), false, None, None) => EncryptKeySource::RecipientPath(pub_path),
-                (None, true, Some(sym_path), None) => EncryptKeySource::SymmetricPath(sym_path),
+                (Some(pub_path), false, None, None) => EncryptKeySource::RecipientPath {
+                    path: pub_path,
+                    shielded,
+                    fast_stream,
+                },
+                (None, true, Some(sym_path), None) => EncryptKeySource::SymmetricPath {
+                    path: sym_path,
+                    shielded,
+                    fast_stream,
+                },
                 (None, false, None, Some(source)) => {
                     let params = kdf_params_from_mib(kdf_mib)?;
-                    EncryptKeySource::Passphrase { source, params }
+                    EncryptKeySource::Passphrase {
+                        source,
+                        params,
+                        shielded,
+                        fast_stream,
+                    }
                 }
                 _ => {
                     return Err(CliError::InvalidArguments(

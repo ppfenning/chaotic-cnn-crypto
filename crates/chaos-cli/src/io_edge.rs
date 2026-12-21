@@ -11,6 +11,13 @@ use chaos_kem::{
     decode_symmetric_key, encode_encrypted_secret_key, encode_public_key, encode_secret_key,
     encode_symmetric_key, is_encrypted_secret_key_pem, keygen_from_seed,
 };
+use chaos_shield::{
+    QuadSecretKey, ShieldAeadSession, ShieldError, ShieldStreamProfile,
+    decode_encrypted_quad_secret_key, decode_quad_public_key, decode_quad_secret_key,
+    encode_encrypted_quad_secret_key, encode_quad_public_key, encode_quad_secret_key,
+    is_encrypted_quad_secret_key_pem, is_quad_public_key_pem, is_quad_secret_key_pem,
+    quad_keygen_from_seed,
+};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::wire::{
@@ -23,6 +30,7 @@ use crate::wire::{
 pub enum KeygenMode {
     Symmetric,
     Kem(KemMode),
+    ShieldedPq,
 }
 
 /// Passphrase input source for the thin CLI edge.
@@ -145,6 +153,32 @@ pub fn run_keygen(
                 None => Zeroizing::new(encode_secret_key(&sk)),
             };
             let pk_pem = encode_public_key(&pk);
+            write_secret_file(&key_path, &sk_pem)?;
+            let pub_path = append_suffix(out_base, ".pub");
+            fs::write(&pub_path, pk_pem.as_bytes()).map_err(io_err)?;
+        }
+        KeygenMode::ShieldedPq => {
+            let mut seed = Zeroizing::new([0u8; 64]);
+            fill_os_random(&mut *seed)?;
+            let (pk, sk) = quad_keygen_from_seed(&seed);
+            let sk_pem = match passphrase {
+                Some(pass_src) => {
+                    let pass_bytes = read_passphrase(pass_src)?;
+                    let mut salt = [0u8; 32];
+                    fill_os_random(&mut salt)?;
+                    let mut nonce = [0u8; NONCE_LEN];
+                    fill_os_random(&mut nonce)?;
+                    Zeroizing::new(encode_encrypted_quad_secret_key(
+                        &sk,
+                        &pass_bytes,
+                        &salt,
+                        &nonce,
+                        kdf_params,
+                    )?)
+                }
+                None => Zeroizing::new(encode_quad_secret_key(&sk)),
+            };
+            let pk_pem = encode_quad_public_key(&pk);
             write_secret_file(&key_path, &sk_pem)?;
             let pub_path = append_suffix(out_base, ".pub");
             fs::write(&pub_path, pk_pem.as_bytes()).map_err(io_err)?;
@@ -398,13 +432,141 @@ fn stream_decrypt<R: Read, W: Write>(
     }
 }
 
+fn stream_encrypt_shielded<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    header_bytes: &[u8],
+    mut session: ShieldAeadSession,
+) -> Result<(), CliError> {
+    writer.write_all(header_bytes).map_err(io_err)?;
+
+    // FP bend: thin imperative 64 KiB streaming read/seal/write loop with 1-byte EOF lookahead
+    // matching `shield_seal_payload` chunk framing `[len_le: u32, is_final: u8, frame_body]`.
+    let mut buf = Zeroizing::new(vec![0u8; CHUNK_SIZE + 1]);
+    let mut pending = 0usize;
+    let mut chunk_index = 0u64;
+
+    loop {
+        let filled = {
+            let tail = buf
+                .get_mut(pending..)
+                .ok_or_else(|| CliError::Io("buffer slice error".to_string()))?;
+            pending + read_full(reader, tail)?
+        };
+
+        let is_final = filled <= CHUNK_SIZE;
+        let chunk_len = if is_final { filled } else { CHUNK_SIZE };
+        let plaintext = buf
+            .get(..chunk_len)
+            .ok_or_else(|| CliError::Io("buffer slice error".to_string()))?;
+
+        let (next_session, frame_body) = session.seal_chunk(chunk_index, is_final, plaintext)?;
+        session = next_session;
+
+        let len_le = (chunk_len as u32).to_le_bytes();
+        writer.write_all(&len_le).map_err(io_err)?;
+        writer.write_all(&[u8::from(is_final)]).map_err(io_err)?;
+        writer.write_all(&frame_body).map_err(io_err)?;
+
+        if is_final {
+            buf.zeroize();
+            writer.flush().map_err(io_err)?;
+            return Ok(());
+        }
+
+        if let Some(&lookahead) = buf.get(CHUNK_SIZE) {
+            if let Some(first) = buf.first_mut() {
+                *first = lookahead;
+            }
+            pending = 1;
+        } else {
+            pending = 0;
+        }
+        chunk_index = chunk_index.wrapping_add(1);
+    }
+}
+
+fn stream_decrypt_shielded<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    profile: ShieldStreamProfile,
+    mut session: ShieldAeadSession,
+) -> Result<(), CliError> {
+    // FP bend: thin imperative 64 KiB streaming read/verify/write loop for shielded AEAD.
+    // Every chunk is authenticated via ShieldAeadSession::open_chunk (outer Poly1305 first)
+    // before any plaintext byte is written.
+    let extra = profile.extra_len();
+    let mut chunk_index = 0u64;
+    let mut frame_hdr = [0u8; 5];
+
+    loop {
+        let hdr_read = read_full(reader, &mut frame_hdr)?;
+        if hdr_read < 5 {
+            return Err(CliError::Shield(ShieldError::TruncatedStream));
+        }
+
+        let len_bytes: [u8; 4] = frame_hdr
+            .get(..4)
+            .and_then(|s| s.try_into().ok())
+            .ok_or(CliError::InvalidHeader)?;
+        let pt_len = u32::from_le_bytes(len_bytes) as usize;
+        if pt_len > CHUNK_SIZE {
+            return Err(CliError::Shield(ShieldError::InvalidChunkLength));
+        }
+
+        let is_final = match frame_hdr[4] {
+            0 => false,
+            1 => true,
+            _ => return Err(CliError::Shield(ShieldError::InvalidHeader)),
+        };
+
+        let body_len = pt_len
+            .checked_add(extra)
+            .ok_or(CliError::Shield(ShieldError::InvalidChunkLength))?;
+        let mut frame_body = vec![0u8; body_len];
+        if read_full(reader, &mut frame_body)? < body_len {
+            return Err(CliError::Shield(ShieldError::TruncatedStream));
+        }
+
+        let (next_session, mut plaintext) =
+            session.open_chunk(chunk_index, is_final, &frame_body)?;
+        session = next_session;
+
+        let write_res = writer.write_all(&plaintext);
+        plaintext.zeroize();
+        write_res.map_err(io_err)?;
+
+        if is_final {
+            let mut trailing = [0u8; 1];
+            let extra_bytes = read_full(reader, &mut trailing)?;
+            if extra_bytes > 0 {
+                return Err(CliError::Shield(ShieldError::TrailingBytes));
+            }
+            writer.flush().map_err(io_err)?;
+            return Ok(());
+        }
+
+        chunk_index = chunk_index.wrapping_add(1);
+    }
+}
+
 /// Key source for CLI encryption.
 pub enum EncryptKeySource<'a> {
-    RecipientPath(&'a Path),
-    SymmetricPath(&'a Path),
+    RecipientPath {
+        path: &'a Path,
+        shielded: bool,
+        fast_stream: bool,
+    },
+    SymmetricPath {
+        path: &'a Path,
+        shielded: bool,
+        fast_stream: bool,
+    },
     Passphrase {
         source: PassphraseSource<'a>,
         params: MemHardParams,
+        shielded: bool,
+        fast_stream: bool,
     },
 }
 
@@ -432,54 +594,154 @@ pub fn run_encrypt(
     fill_os_random(&mut *eph_seed)?;
 
     let (header, payload_key) = match key_source {
-        EncryptKeySource::RecipientPath(path) => {
+        EncryptKeySource::RecipientPath {
+            path,
+            shielded,
+            fast_stream,
+        } => {
             let pem = fs::read_to_string(path).map_err(io_err)?;
-            let pk = decode_public_key(&pem)?;
-            prepare_encrypt_header(EncryptKey::Recipient(&pk), recipe, nonce, &eph_seed)?
+            if is_quad_public_key_pem(&pem) {
+                let pk = decode_quad_public_key(&pem)?;
+                let profile = if fast_stream {
+                    ShieldStreamProfile::FastChaCha
+                } else {
+                    ShieldStreamProfile::Cascade
+                };
+                prepare_encrypt_header(
+                    EncryptKey::ShieldedRecipient { pk: &pk, profile },
+                    recipe,
+                    nonce,
+                    &eph_seed,
+                )?
+            } else {
+                if fast_stream {
+                    return Err(CliError::InvalidArguments(
+                        "--fast-stream is only supported with shielded modes (shielded-pq recipient or --shielded passphrase)"
+                            .to_string(),
+                    ));
+                }
+                if shielded {
+                    return Err(CliError::InvalidArguments(
+                        "--shielded with --recipient requires a shielded-pq public key (generate with `ergodic keygen --kem shielded-pq`)"
+                            .to_string(),
+                    ));
+                }
+                let pk = decode_public_key(&pem)?;
+                prepare_encrypt_header(EncryptKey::Recipient(&pk), recipe, nonce, &eph_seed)?
+            }
         }
-        EncryptKeySource::SymmetricPath(path) => {
+        EncryptKeySource::SymmetricPath {
+            path,
+            shielded,
+            fast_stream,
+        } => {
+            if fast_stream {
+                return Err(CliError::InvalidArguments(
+                    "--fast-stream is not supported with --symmetric; use --shielded without --fast-stream for shielded symmetric cascade"
+                        .to_string(),
+                ));
+            }
             let pem = Zeroizing::new(fs::read_to_string(path).map_err(io_err)?);
             let sym = Zeroizing::new(decode_symmetric_key(&pem)?);
-            prepare_encrypt_header(EncryptKey::Symmetric(&sym), recipe, nonce, &eph_seed)?
+            let key = if shielded {
+                EncryptKey::ShieldedSymmetric(&sym)
+            } else {
+                EncryptKey::Symmetric(&sym)
+            };
+            prepare_encrypt_header(key, recipe, nonce, &eph_seed)?
         }
-        EncryptKeySource::Passphrase { source, params } => {
+        EncryptKeySource::Passphrase {
+            source,
+            params,
+            shielded,
+            fast_stream,
+        } => {
+            if fast_stream && !shielded {
+                return Err(CliError::InvalidArguments(
+                    "--fast-stream requires --shielded for passphrase encryption".to_string(),
+                ));
+            }
             let passphrase = read_passphrase(source)?;
             let mut salt = [0u8; 32];
             fill_os_random(&mut salt)?;
-            prepare_encrypt_header(
+            let key = if shielded {
+                let profile = if fast_stream {
+                    ShieldStreamProfile::FastChaCha
+                } else {
+                    ShieldStreamProfile::Cascade
+                };
+                EncryptKey::ShieldedPassphrase {
+                    passphrase,
+                    salt,
+                    params,
+                    profile,
+                }
+            } else {
                 EncryptKey::Passphrase {
                     passphrase,
                     salt,
                     params,
-                },
-                recipe,
-                nonce,
-                &eph_seed,
-            )?
+                }
+            };
+            prepare_encrypt_header(key, recipe, nonce, &eph_seed)?
         }
     };
 
     let header_bytes = header.encode()?;
-    let session = AeadSession::new(&payload_key, &nonce, &header_bytes, &header.recipe, &registry)?;
+
+    enum EncryptSession {
+        PureChaos(AeadSession),
+        Shielded(ShieldAeadSession),
+    }
+
+    let session = match header.mode.shield_profile() {
+        None => EncryptSession::PureChaos(AeadSession::new(
+            &payload_key,
+            &nonce,
+            &header_bytes,
+            &header.recipe,
+            &registry,
+        )?),
+        Some(profile) => EncryptSession::Shielded(ShieldAeadSession::new(
+            profile,
+            &payload_key,
+            &nonce,
+            &header_bytes,
+            &header.recipe,
+            &registry,
+        )?),
+    };
+
+    fn run_stream<R: Read, W: Write>(
+        reader: &mut R,
+        writer: &mut W,
+        header_bytes: &[u8],
+        session: EncryptSession,
+    ) -> Result<(), CliError> {
+        match session {
+            EncryptSession::PureChaos(s) => stream_encrypt(reader, writer, header_bytes, s),
+            EncryptSession::Shielded(s) => stream_encrypt_shielded(reader, writer, header_bytes, s),
+        }
+    }
 
     match (input, output) {
         (Some(in_path), Some(out_path)) => {
             let mut reader = BufReader::new(File::open(in_path).map_err(io_err)?);
             let mut atomic = AtomicOutput::create(out_path)?;
-            stream_encrypt(&mut reader, atomic.writer_mut()?, &header_bytes, session)?;
+            run_stream(&mut reader, atomic.writer_mut()?, &header_bytes, session)?;
             atomic.commit()
         }
         (Some(in_path), None) => {
             let mut reader = BufReader::new(File::open(in_path).map_err(io_err)?);
             let stdout = io::stdout();
             let mut writer = BufWriter::new(stdout.lock());
-            stream_encrypt(&mut reader, &mut writer, &header_bytes, session)
+            run_stream(&mut reader, &mut writer, &header_bytes, session)
         }
         (None, Some(out_path)) => {
             let stdin = io::stdin();
             let mut reader = BufReader::new(stdin.lock());
             let mut atomic = AtomicOutput::create(out_path)?;
-            stream_encrypt(&mut reader, atomic.writer_mut()?, &header_bytes, session)?;
+            run_stream(&mut reader, atomic.writer_mut()?, &header_bytes, session)?;
             atomic.commit()
         }
         (None, None) => {
@@ -487,7 +749,7 @@ pub fn run_encrypt(
             let mut reader = BufReader::new(stdin.lock());
             let stdout = io::stdout();
             let mut writer = BufWriter::new(stdout.lock());
-            stream_encrypt(&mut reader, &mut writer, &header_bytes, session)
+            run_stream(&mut reader, &mut writer, &header_bytes, session)
         }
     }
 }
@@ -507,20 +769,30 @@ pub fn run_decrypt(
     enum LoadedDecryptKey {
         Symmetric(Zeroizing<[u8; 32]>),
         Identity(Box<chaos_kem::SecretKey>),
+        ShieldedIdentity(Box<QuadSecretKey>),
         Passphrase(Zeroizing<Vec<u8>>),
     }
 
     let loaded_key = match key_source {
         DecryptKeySource::IdentityPath { path, passphrase } => {
             let pem = Zeroizing::new(fs::read_to_string(path).map_err(io_err)?);
-            let sk = if is_encrypted_secret_key_pem(&pem) {
+            if is_encrypted_quad_secret_key_pem(&pem) {
                 let pass_src = passphrase.ok_or(CliError::PassphraseRequired)?;
                 let pass_bytes = read_passphrase(pass_src)?;
-                decode_encrypted_secret_key(&pem, &pass_bytes)?
+                let sk = decode_encrypted_quad_secret_key(&pem, &pass_bytes)?;
+                LoadedDecryptKey::ShieldedIdentity(Box::new(sk))
+            } else if is_quad_secret_key_pem(&pem) {
+                let sk = decode_quad_secret_key(&pem)?;
+                LoadedDecryptKey::ShieldedIdentity(Box::new(sk))
+            } else if is_encrypted_secret_key_pem(&pem) {
+                let pass_src = passphrase.ok_or(CliError::PassphraseRequired)?;
+                let pass_bytes = read_passphrase(pass_src)?;
+                let sk = decode_encrypted_secret_key(&pem, &pass_bytes)?;
+                LoadedDecryptKey::Identity(Box::new(sk))
             } else {
-                decode_secret_key(&pem)?
-            };
-            LoadedDecryptKey::Identity(Box::new(sk))
+                let sk = decode_secret_key(&pem)?;
+                LoadedDecryptKey::Identity(Box::new(sk))
+            }
         }
         DecryptKeySource::SymmetricPath(path) => {
             let pem = Zeroizing::new(fs::read_to_string(path).map_err(io_err)?);
@@ -534,6 +806,7 @@ pub fn run_decrypt(
     let key_ref = match &loaded_key {
         LoadedDecryptKey::Symmetric(sym) => DecryptKey::Symmetric(sym),
         LoadedDecryptKey::Identity(sk) => DecryptKey::Identity(sk),
+        LoadedDecryptKey::ShieldedIdentity(sk) => DecryptKey::ShieldedIdentity(sk),
         LoadedDecryptKey::Passphrase(pass) => DecryptKey::Passphrase(pass.clone()),
     };
 
@@ -545,24 +818,56 @@ pub fn run_decrypt(
     ) -> Result<(), CliError> {
         let (header, header_bytes) = read_exact_header_bytes(reader)?;
         let payload_key = derive_decrypt_key(&header, key_ref)?;
-        let session = AeadSession::new(
-            &payload_key,
-            &header.nonce,
-            &header_bytes,
-            &header.recipe,
-            registry,
-        )?;
+
+        enum DecryptSession {
+            PureChaos(AeadSession),
+            Shielded(ShieldStreamProfile, ShieldAeadSession),
+        }
+
+        let session = match header.mode.shield_profile() {
+            None => DecryptSession::PureChaos(AeadSession::new(
+                &payload_key,
+                &header.nonce,
+                &header_bytes,
+                &header.recipe,
+                registry,
+            )?),
+            Some(profile) => DecryptSession::Shielded(
+                profile,
+                ShieldAeadSession::new(
+                    profile,
+                    &payload_key,
+                    &header.nonce,
+                    &header_bytes,
+                    &header.recipe,
+                    registry,
+                )?,
+            ),
+        };
+
+        fn run_stream<R: Read, W: Write>(
+            reader: &mut R,
+            writer: &mut W,
+            session: DecryptSession,
+        ) -> Result<(), CliError> {
+            match session {
+                DecryptSession::PureChaos(s) => stream_decrypt(reader, writer, s),
+                DecryptSession::Shielded(profile, s) => {
+                    stream_decrypt_shielded(reader, writer, profile, s)
+                }
+            }
+        }
 
         match output {
             Some(out_path) => {
                 let mut atomic = AtomicOutput::create(out_path)?;
-                stream_decrypt(reader, atomic.writer_mut()?, session)?;
+                run_stream(reader, atomic.writer_mut()?, session)?;
                 atomic.commit()
             }
             None => {
                 let stdout = io::stdout();
                 let mut writer = BufWriter::new(stdout.lock());
-                stream_decrypt(reader, &mut writer, session)
+                run_stream(reader, &mut writer, session)
             }
         }
     }

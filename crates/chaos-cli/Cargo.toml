@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 chaos-core = { path = "../chaos-core" }
 chaos-kem = { path = "../chaos-kem" }
+chaos-shield = { path = "../chaos-shield" }
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.2"
 zeroize = "1.8"
