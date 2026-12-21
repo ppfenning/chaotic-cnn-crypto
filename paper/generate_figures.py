@@ -118,7 +118,7 @@ def plot_fig1_attractors(data: dict) -> None:
     t2 = np.asarray(data["tinkerbell"]["key2"])
     ax4.scatter(t1[:, 0], t1[:, 1], s=0.35, c=KEY1_COLOR, alpha=0.65, linewidths=0, rasterized=True)
     ax4.scatter(t2[:, 0], t2[:, 1], s=0.35, c=KEY2_COLOR, alpha=0.65, linewidths=0, rasterized=True)
-    ax4.set_title("(d) Tinkerbell (0x04, 2D)", pad=3)
+    ax4.set_title("(d) Tinkerbell (0x04, 2D)", pad=5.5)
     ax4.set_xlabel("$x$")
     ax4.set_ylabel("$y$")
     ax4.grid(True)
@@ -129,7 +129,7 @@ def plot_fig1_attractors(data: dict) -> None:
     g2 = np.asarray(data["logistic"]["key2"])
     ax5.scatter(g1[:, 0], g1[:, 1], s=2.2, c=KEY1_COLOR, alpha=0.75, linewidths=0, rasterized=True)
     ax5.scatter(g2[:, 0], g2[:, 1], s=2.2, c=KEY2_COLOR, alpha=0.75, marker="x", linewidths=0.5, rasterized=True)
-    ax5.set_title("(e) Logistic Return (0x05, Q0.64)", pad=3)
+    ax5.set_title("(e) Logistic Return (0x05, Q0.64)", pad=5.5)
     ax5.set_xlabel("$x_n$")
     ax5.set_ylabel("$x_{n+1}$")
     ax5.set_xlim(0.0, 1.0)
@@ -142,7 +142,7 @@ def plot_fig1_attractors(data: dict) -> None:
     c2 = np.asarray(data["chirikov"]["key2"])
     ax6.scatter(c1[:, 0], c1[:, 1], s=0.45, c=KEY1_COLOR, alpha=0.65, linewidths=0, rasterized=True)
     ax6.scatter(c2[:, 0], c2[:, 1], s=0.45, c=KEY2_COLOR, alpha=0.65, linewidths=0, rasterized=True)
-    ax6.set_title("(f) Chirikov Standard (0x06, 2D)", pad=3)
+    ax6.set_title("(f) Chirikov Standard (0x06, 2D)", pad=5.5)
     ax6.set_xlabel(r"$\theta$ (mod $2\pi$)")
     ax6.set_ylabel(r"$p$ (mod $2\pi$)")
     ax6.set_xlim(0.0, 2 * np.pi)
@@ -166,7 +166,7 @@ def plot_fig1_attractors(data: dict) -> None:
         bbox_to_anchor=(0.5, 1.015),
     )
 
-    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.945), h_pad=0.9, w_pad=0.8)
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.945), h_pad=1.15, w_pad=0.8)
     fig.savefig(FIG_DIR / "fig1_attractors.pdf", dpi=400, bbox_inches="tight")
     plt.close(fig)
 
@@ -195,7 +195,7 @@ def plot_fig2_cryptanalysis(summary: dict) -> None:
         color="#D32F2F",
         ls=":",
         lw=1.2,
-        label=f"Attack 1 f64 Bergamo ({int(bergamo_iters):,} iters)",
+        label=f"Attack 1 f64 Bergamo ({int(bergamo_iters):,} iters, a=12,345)",
     )
     ax_a.set_yscale("log")
     ax_a.set_xticks(bits)
@@ -252,8 +252,8 @@ def plot_fig4_scaling(summary: dict) -> None:
         ax_l.plot(xs, enc_ms, linestyle=ls, marker=marker, color=color, lw=1.35, ms=4.0, label=label)
         ax_r.plot(xs, kem_pct, linestyle=ls, marker=marker, color=color, lw=1.35, ms=4.0, label=label)
 
-    # Overlay 13 original 2023 Python v1 .wav benchmark points (callback to 2023 log-log plot)
-    v1_bytes = np.array([r["size_mb"] * 1_000_000.0 for r in v1_rows], dtype=float)
+    # Overlay 13 original 2023 Python v1 .wav benchmark points (exact binary MiB from v1_legacy.rs)
+    v1_bytes = np.array([r["size_mb"] * 1_048_576.0 for r in v1_rows], dtype=float)
     v1_ms = np.array([r["v1_python_sec"] * 1_000.0 for r in v1_rows], dtype=float)
     ax_l.scatter(
         v1_bytes,
