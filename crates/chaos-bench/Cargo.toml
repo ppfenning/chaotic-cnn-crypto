@@ -8,6 +8,8 @@ rust-version.workspace = true
 [dependencies]
 chaos-core = { path = "../chaos-core" }
 chaos-kem = { path = "../chaos-kem" }
+chaos-shield = { path = "../chaos-shield" }
+fips203 = { version = "0.5.0", default-features = false, features = ["ml-kem-768"] }
 rsa = { version = "0.9", features = ["sha2"] }
 p256 = { version = "0.13", features = ["ecdh"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }

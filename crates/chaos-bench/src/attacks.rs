@@ -1,6 +1,6 @@
-//! Eight executable active cryptanalysis harnesses comparing legacy `f64` / unvalidated
+//! Nine executable active cryptanalysis harnesses comparing legacy `f64` / unvalidated
 //! chaos schemes and toy parameters against `CNN v2`, `ChebyshevFp`, `LattesFp`, `CnnLwe-768`,
-//! `ECC`, and `RSA`.
+//! `Shielded v3` (`Quad-KEM`, `Cascade AEAD`, `Dual-KDF`), `ECC`, and `RSA`.
 //!
 //! All attack inputs and PRNG streams are strictly deterministic (zero OS randomness,
 //! zero filesystem I/O). Wall-clock measurements in `attack_scaled_bit_asymmetric_race`
@@ -12,13 +12,18 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use chaos_core::{
-    AeadSession, DEFAULT_RECIPE, FAST_RECIPE, Fp64, MapRegistry, cnn_kdf, open_payload,
-    seal_payload,
+    AeadSession, DEFAULT_RECIPE, FAST_RECIPE, Fp64, MapRegistry, MemHardParams, cnn_kdf,
+    cnn_kdf_memhard, open_payload, seal_payload,
 };
 use chaos_kem::{
     CHEB_ELEM_LEN, cheb_decaps, cheb_eval_u128, cheb_keygen_from_seed, cheb_validate_element,
     lattes_eval_u128, lattes_eval_u256, lattes_eval_u256_blinded, lattes_keygen_from_seed,
     lwe_decaps, lwe_encaps_with_seed, lwe_keygen_from_seed,
+};
+use chaos_shield::{
+    QuadPublicKey, ShieldAeadSession, ShieldError, ShieldStreamProfile, argon2id_only_kdf,
+    combine_quad_shared_secrets, quad_decaps, quad_encaps_with_seed, quad_keygen_from_seed,
+    shield_kdf_split_prf,
 };
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{RngCore, SeedableRng};
@@ -145,6 +150,28 @@ pub struct LweAttackReport {
     pub prod_classical_log2_ops: f64,
     pub prod_quantum_log2_ops: f64,
     pub fo_implicit_reject_verified: bool,
+}
+
+/// Result of Attack 9: Shielded v3 Quad-KEM 3-of-4 compromise resilience, Cascade outer
+/// constant-time Poly1305 forgery gate, and Dual-KDF half-collapse audit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShieldAuditReport {
+    pub quad_min_rail_avalanche: f64,
+    pub quad_max_rail_avalanche: f64,
+    pub quad_low_order_x25519_rejected: bool,
+    pub quad_fo_implicit_reject_verified: bool,
+    pub quad_rail_resilience_verified: bool,
+    pub outer_forged_reject_us: f64,
+    pub full_cascade_open_us: f64,
+    pub outer_rejects_before_inner_cnn: bool,
+    pub outer_forgery_samples: usize,
+    pub outer_sparse_mean_ns: f64,
+    pub outer_dense_mean_ns: f64,
+    pub outer_forgery_welch_t: f64,
+    pub outer_ct_gate_pass: bool,
+    pub dual_kdf_argon_surviving_avalanche: f64,
+    pub dual_kdf_chaos_surviving_avalanche: f64,
+    pub dual_kdf_resilience_verified: bool,
 }
 
 // ============================================================================
@@ -1609,6 +1636,417 @@ pub fn attack_lwe_toy_vs_production() -> LweAttackReport {
         prod_classical_log2_ops: 182.5,
         prod_quantum_log2_ops: 165.6,
         fo_implicit_reject_verified,
+    }
+}
+
+// ============================================================================
+// Attack 9: Shielded v3 Resilience & Outer Constant-Time Forgery Gate Audit
+// ============================================================================
+
+#[inline]
+fn hamming_bits_32(a: &[u8; 32], b: &[u8; 32]) -> u64 {
+    a.iter()
+        .zip(b.iter())
+        .map(|(&x, &y)| u64::from((x ^ y).count_ones()))
+        .sum()
+}
+
+/// Attack 9: Audit all three Shielded v3 pillars:
+/// 1. Quad-KEM 3-of-4 rail compromise resilience + low-order X25519 rejection + ML-KEM/CnnLwe FO implicit rejection.
+/// 2. Cascade outer constant-time `ChaCha20-Poly1305` forgery gate (rejects before inner `CNN-v2` runs) + Welch's t-test.
+/// 3. Dual-KDF half-collapse independence (`Argon2id` or `cnn_kdf_memhard` collapsed to a constant).
+pub fn attack_shielded_resilience_and_ct_gate(samples: usize) -> ShieldAuditReport {
+    const QUAD_TRIALS: usize = 64;
+    const KDF_TRIALS: usize = 32;
+    const CT_BATCH: usize = 8;
+
+    // ------------------------------------------------------------------------
+    // Pillar 2: Quad-KEM 3-of-4 rail compromise + validation + FO checks
+    // ------------------------------------------------------------------------
+    let (pk, sk) = quad_keygen_from_seed(&[0x91u8; 64]);
+    let encaps_res = quad_encaps_with_seed(&pk, &[0x92u8; 64]);
+
+    let (capsule_bytes, quad_low_order_x25519_rejected, quad_fo_implicit_reject_verified) =
+        match encaps_res {
+            Ok((capsule, ss_enc)) => {
+                // Low-order X25519 rejection on both public key and capsule.
+                let mut bad_pk_bytes = *pk.0;
+                bad_pk_bytes[..32].fill(0u8);
+                let bad_pk = QuadPublicKey(Box::new(bad_pk_bytes));
+                let pk_rejected = matches!(
+                    quad_encaps_with_seed(&bad_pk, &[0x94u8; 64]),
+                    Err(ShieldError::InvalidPublicKey)
+                );
+
+                let mut bad_cap = capsule;
+                bad_cap[..32].fill(0u8);
+                let cap_rejected =
+                    matches!(quad_decaps(&sk, &bad_cap), Err(ShieldError::InvalidCapsule));
+
+                // ML-KEM-768 (offset 32) and CnnLwe-768 (offset 32 + 1088 + 32 = 1152) FO implicit rejection.
+                let valid_ok = quad_decaps(&sk, &capsule) == Ok(ss_enc);
+                let mut tampered_mlkem = capsule;
+                tampered_mlkem[32] ^= 0x01;
+                let mut tampered_lwe = capsule;
+                tampered_lwe[1152] ^= 0x01;
+                let fo_ok = match (
+                    quad_decaps(&sk, &tampered_mlkem),
+                    quad_decaps(&sk, &tampered_mlkem),
+                    quad_decaps(&sk, &tampered_lwe),
+                    quad_decaps(&sk, &tampered_lwe),
+                ) {
+                    (Ok(rm1), Ok(rm2), Ok(rl1), Ok(rl2)) => {
+                        valid_ok
+                            && rm1 != ss_enc
+                            && rm1 == rm2
+                            && rl1 != ss_enc
+                            && rl1 == rl2
+                            && rm1 != rl1
+                    }
+                    _ => false,
+                };
+
+                (capsule, pk_rejected && cap_rejected, fo_ok)
+            }
+            Err(_) => ([0u8; chaos_shield::QUAD_CAPSULE_LEN], false, false),
+        };
+
+    let mut quad_rng = ChaCha20Rng::from_seed([0x93u8; 32]);
+    let zero_ss = [0u8; 32];
+    let mut rail_avalanches = [0.0f64; 4];
+
+    // FP bend: deterministic 3-of-4 rail compromise avalanche accumulator across all 4 rails.
+    for (rail_idx, slot) in rail_avalanches.iter_mut().enumerate() {
+        let mut flipped_bits: u64 = 0;
+        for t in 0..QUAD_TRIALS {
+            let mut s1 = [0u8; 32];
+            quad_rng.fill_bytes(&mut s1);
+            let mut s2 = s1;
+            s2[t % 32] ^= 1u8 << (t % 8);
+
+            let (out1, out2) = match rail_idx {
+                0 => (
+                    combine_quad_shared_secrets(
+                        &s1,
+                        &zero_ss,
+                        &zero_ss,
+                        &zero_ss,
+                        pk.0.as_slice(),
+                        &capsule_bytes,
+                    ),
+                    combine_quad_shared_secrets(
+                        &s2,
+                        &zero_ss,
+                        &zero_ss,
+                        &zero_ss,
+                        pk.0.as_slice(),
+                        &capsule_bytes,
+                    ),
+                ),
+                1 => (
+                    combine_quad_shared_secrets(
+                        &zero_ss,
+                        &s1,
+                        &zero_ss,
+                        &zero_ss,
+                        pk.0.as_slice(),
+                        &capsule_bytes,
+                    ),
+                    combine_quad_shared_secrets(
+                        &zero_ss,
+                        &s2,
+                        &zero_ss,
+                        &zero_ss,
+                        pk.0.as_slice(),
+                        &capsule_bytes,
+                    ),
+                ),
+                2 => (
+                    combine_quad_shared_secrets(
+                        &zero_ss,
+                        &zero_ss,
+                        &s1,
+                        &zero_ss,
+                        pk.0.as_slice(),
+                        &capsule_bytes,
+                    ),
+                    combine_quad_shared_secrets(
+                        &zero_ss,
+                        &zero_ss,
+                        &s2,
+                        &zero_ss,
+                        pk.0.as_slice(),
+                        &capsule_bytes,
+                    ),
+                ),
+                _ => (
+                    combine_quad_shared_secrets(
+                        &zero_ss,
+                        &zero_ss,
+                        &zero_ss,
+                        &s1,
+                        pk.0.as_slice(),
+                        &capsule_bytes,
+                    ),
+                    combine_quad_shared_secrets(
+                        &zero_ss,
+                        &zero_ss,
+                        &zero_ss,
+                        &s2,
+                        pk.0.as_slice(),
+                        &capsule_bytes,
+                    ),
+                ),
+            };
+            flipped_bits += hamming_bits_32(&out1, &out2);
+        }
+        *slot = (flipped_bits as f64) / ((QUAD_TRIALS as f64) * 256.0);
+    }
+
+    let quad_min_rail_avalanche = rail_avalanches.iter().copied().fold(f64::INFINITY, f64::min);
+    let quad_max_rail_avalanche = rail_avalanches
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let quad_rail_resilience_verified = (0.40..=0.60).contains(&quad_min_rail_avalanche)
+        && (0.40..=0.60).contains(&quad_max_rail_avalanche)
+        && quad_low_order_x25519_rejected
+        && quad_fo_implicit_reject_verified;
+
+    // ------------------------------------------------------------------------
+    // Pillar 1: Cascade outer Poly1305 early-reject & constant-time Welch t-test
+    // ------------------------------------------------------------------------
+    let registry = MapRegistry::default();
+    let aead_key = [0x95u8; 32];
+    let aead_nonce = [0x96u8; 24];
+    let aead_aad = b"shield-audit-ct";
+    let n_samples = samples.max(32);
+
+    let (
+        outer_forged_reject_us,
+        full_cascade_open_us,
+        outer_rejects_before_inner_cnn,
+        outer_sparse_mean_ns,
+        outer_dense_mean_ns,
+        outer_forgery_welch_t,
+        outer_ct_gate_pass,
+    ) = match ShieldAeadSession::new(
+        ShieldStreamProfile::Cascade,
+        &aead_key,
+        &aead_nonce,
+        aead_aad,
+        &DEFAULT_RECIPE,
+        &registry,
+    ) {
+        Ok(base_sess) => {
+            let big_plain = vec![0x5Au8; 65_536];
+            let (forged_us, valid_us, early_reject_ok) =
+                match base_sess.clone().seal_chunk(0, true, &big_plain) {
+                    Ok((_, valid_frame)) => {
+                        let mut forged_frame = valid_frame.clone();
+                        if let Some(last) = forged_frame.last_mut() {
+                            *last ^= 0x01;
+                        }
+
+                        // Measure forged outer-tag rejection (Poly1305 only, no CNN-v2).
+                        let forged_iters = 16u32;
+                        let mut all_auth_failed = true;
+                        let t_forged = Instant::now();
+                        for _ in 0..forged_iters {
+                            let res = base_sess
+                                .clone()
+                                .open_chunk(0, true, black_box(&forged_frame));
+                            if !matches!(res, Err(ShieldError::AuthFailed)) {
+                                all_auth_failed = false;
+                            }
+                            let _ = black_box(res);
+                        }
+                        let forged_us =
+                            t_forged.elapsed().as_secs_f64() * 1_000_000.0 / f64::from(forged_iters);
+
+                        // Measure full valid 64 KiB Cascade decrypt (Poly1305 + CNN-v2).
+                        let valid_iters = 1u32;
+                        let mut all_valid_ok = true;
+                        let t_valid = Instant::now();
+                        for _ in 0..valid_iters {
+                            let res = base_sess
+                                .clone()
+                                .open_chunk(0, true, black_box(&valid_frame));
+                            if !matches!(res, Ok((_, ref pt)) if pt.len() == big_plain.len()) {
+                                all_valid_ok = false;
+                            }
+                            let _ = black_box(res);
+                        }
+                        let valid_us =
+                            t_valid.elapsed().as_secs_f64() * 1_000_000.0 / f64::from(valid_iters);
+
+                        (
+                            forged_us,
+                            valid_us,
+                            all_auth_failed && all_valid_ok && forged_us < valid_us * 0.25,
+                        )
+                    }
+                    Err(_) => (0.0, 0.0, false),
+                };
+
+            // Welch's t-test on sparse vs dense 1 KiB forged frames.
+            let frame_len = 1_024 + chaos_shield::CASCADE_EXTRA_LEN;
+            let mut sparse_forged = vec![0u8; frame_len];
+            sparse_forged[frame_len - 1] = 0x01;
+
+            let mut dense_rng = ChaCha20Rng::from_seed([0x97u8; 32]);
+            let mut dense_forged = vec![0u8; frame_len];
+            dense_rng.fill_bytes(&mut dense_forged);
+            for b in &mut dense_forged {
+                *b |= 0x55;
+            }
+
+            // Warmup to stabilize CPU frequency scaling.
+            for _ in 0..32 {
+                let _ = black_box(base_sess.clone().open_chunk(0, true, black_box(&sparse_forged)));
+                let _ = black_box(base_sess.clone().open_chunk(0, true, black_box(&dense_forged)));
+            }
+
+            let mut sparse_ns = Vec::with_capacity(n_samples);
+            let mut dense_ns = Vec::with_capacity(n_samples);
+
+            // FP bend: interleaved alternating timing measurement loop canceling drift and order bias.
+            for i in 0..n_samples {
+                if (i & 1) == 0 {
+                    let t0 = Instant::now();
+                    for _ in 0..CT_BATCH {
+                        let _ = black_box(
+                            base_sess
+                                .clone()
+                                .open_chunk(0, true, black_box(&sparse_forged)),
+                        );
+                    }
+                    sparse_ns.push(t0.elapsed().as_nanos() as f64 / (CT_BATCH as f64));
+
+                    let t1 = Instant::now();
+                    for _ in 0..CT_BATCH {
+                        let _ = black_box(
+                            base_sess
+                                .clone()
+                                .open_chunk(0, true, black_box(&dense_forged)),
+                        );
+                    }
+                    dense_ns.push(t1.elapsed().as_nanos() as f64 / (CT_BATCH as f64));
+                } else {
+                    let t1 = Instant::now();
+                    for _ in 0..CT_BATCH {
+                        let _ = black_box(
+                            base_sess
+                                .clone()
+                                .open_chunk(0, true, black_box(&dense_forged)),
+                        );
+                    }
+                    dense_ns.push(t1.elapsed().as_nanos() as f64 / (CT_BATCH as f64));
+
+                    let t0 = Instant::now();
+                    for _ in 0..CT_BATCH {
+                        let _ = black_box(
+                            base_sess
+                                .clone()
+                                .open_chunk(0, true, black_box(&sparse_forged)),
+                        );
+                    }
+                    sparse_ns.push(t0.elapsed().as_nanos() as f64 / (CT_BATCH as f64));
+                }
+            }
+
+            let sparse_trimmed = trim_top_outliers(&sparse_ns);
+            let dense_trimmed = trim_top_outliers(&dense_ns);
+            let (s_mean, d_mean, t_stat) = welch_t_test(&sparse_trimmed, &dense_trimmed);
+            let ct_pass = t_stat.abs() < 4.5;
+
+            (forged_us, valid_us, early_reject_ok, s_mean, d_mean, t_stat, ct_pass)
+        }
+        Err(_) => (0.0, 0.0, false, 0.0, 0.0, f64::NAN, false),
+    };
+
+    // ------------------------------------------------------------------------
+    // Pillar 3: Dual-KDF half-collapse independence test
+    // ------------------------------------------------------------------------
+    let kdf_params = MemHardParams {
+        m_cost_kib: 64,
+        t_cost: 1,
+    };
+    let kdf_salt = [0x98u8; 32];
+    let mut kdf_rng = ChaCha20Rng::from_seed([0x99u8; 32]);
+    let mut argon_flipped: u64 = 0;
+    let mut chaos_flipped: u64 = 0;
+    let mut all_kdf_ok = true;
+
+    // FP bend: deterministic half-collapse passphrase avalanche loop over 32 1-bit pairs.
+    for t in 0..KDF_TRIALS {
+        let mut p1 = [0u8; 16];
+        kdf_rng.fill_bytes(&mut p1);
+        let mut p2 = p1;
+        p2[t % 16] ^= 1u8 << (t % 8);
+
+        match (
+            argon2id_only_kdf(&p1, &kdf_salt, kdf_params),
+            argon2id_only_kdf(&p2, &kdf_salt, kdf_params),
+            cnn_kdf_memhard(&p1, &kdf_salt, kdf_params),
+            cnn_kdf_memhard(&p2, &kdf_salt, kdf_params),
+        ) {
+            (Ok(ha1), Ok(ha2), Ok(hc1), Ok(hc2)) => {
+                // Chaos collapsed to zero, Argon2id surviving.
+                let a_out1 = shield_kdf_split_prf(
+                    "ergodic-v3-passphrase-audit",
+                    &[&*ha1, &kdf_salt],
+                    &[&zero_ss, &kdf_salt],
+                );
+                let a_out2 = shield_kdf_split_prf(
+                    "ergodic-v3-passphrase-audit",
+                    &[&*ha2, &kdf_salt],
+                    &[&zero_ss, &kdf_salt],
+                );
+                argon_flipped += hamming_bits_32(&a_out1, &a_out2);
+
+                // Argon2id collapsed to zero, cnn_kdf_memhard surviving.
+                let c_out1 = shield_kdf_split_prf(
+                    "ergodic-v3-passphrase-audit",
+                    &[&zero_ss, &kdf_salt],
+                    &[&hc1, &kdf_salt],
+                );
+                let c_out2 = shield_kdf_split_prf(
+                    "ergodic-v3-passphrase-audit",
+                    &[&zero_ss, &kdf_salt],
+                    &[&hc2, &kdf_salt],
+                );
+                chaos_flipped += hamming_bits_32(&c_out1, &c_out2);
+            }
+            _ => {
+                all_kdf_ok = false;
+            }
+        }
+    }
+
+    let dual_kdf_argon_surviving_avalanche = (argon_flipped as f64) / ((KDF_TRIALS as f64) * 256.0);
+    let dual_kdf_chaos_surviving_avalanche = (chaos_flipped as f64) / ((KDF_TRIALS as f64) * 256.0);
+    let dual_kdf_resilience_verified = all_kdf_ok
+        && (0.40..=0.60).contains(&dual_kdf_argon_surviving_avalanche)
+        && (0.40..=0.60).contains(&dual_kdf_chaos_surviving_avalanche);
+
+    ShieldAuditReport {
+        quad_min_rail_avalanche,
+        quad_max_rail_avalanche,
+        quad_low_order_x25519_rejected,
+        quad_fo_implicit_reject_verified,
+        quad_rail_resilience_verified,
+        outer_forged_reject_us,
+        full_cascade_open_us,
+        outer_rejects_before_inner_cnn,
+        outer_forgery_samples: n_samples,
+        outer_sparse_mean_ns,
+        outer_dense_mean_ns,
+        outer_forgery_welch_t,
+        outer_ct_gate_pass,
+        dual_kdf_argon_surviving_avalanche,
+        dual_kdf_chaos_surviving_avalanche,
+        dual_kdf_resilience_verified,
     }
 }
 

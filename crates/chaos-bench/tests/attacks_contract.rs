@@ -2,7 +2,8 @@ use chaos_bench::attacks::{
     attack_bergamo_f64_chebyshev, attack_chebyshev_quadratic_twist,
     attack_cnn_differential_and_linear_bias, attack_known_plaintext_v1_vs_v2,
     attack_lwe_toy_vs_production, attack_malleability_and_reduced_bruteforce,
-    attack_scaled_bit_asymmetric_race, attack_timing_side_channel_audit,
+    attack_scaled_bit_asymmetric_race, attack_shielded_resilience_and_ct_gate,
+    attack_timing_side_channel_audit,
 };
 
 #[test]
@@ -202,5 +203,54 @@ fn attack_8_lwe_toy_cracked_and_production_fo_verified() {
     assert!(
         report.fo_implicit_reject_verified,
         "CnnLwe-768 FO implicit rejection must be verified: {report:?}"
+    );
+}
+
+#[test]
+fn attack_9_shielded_resilience_and_ct_gate() {
+    let report = attack_shielded_resilience_and_ct_gate(200);
+    assert!(
+        report.quad_rail_resilience_verified,
+        "Quad-KEM 3-of-4 rail compromise resilience + validation must pass: {report:?}"
+    );
+    assert!(
+        (0.40..=0.60).contains(&report.quad_min_rail_avalanche),
+        "Quad-KEM minimum surviving rail avalanche must be near 0.50, got {}",
+        report.quad_min_rail_avalanche
+    );
+    assert!(
+        (0.40..=0.60).contains(&report.quad_max_rail_avalanche),
+        "Quad-KEM maximum surviving rail avalanche must be near 0.50, got {}",
+        report.quad_max_rail_avalanche
+    );
+    assert!(
+        report.quad_low_order_x25519_rejected,
+        "Quad-KEM must reject low-order X25519 keys/capsules: {report:?}"
+    );
+    assert!(
+        report.quad_fo_implicit_reject_verified,
+        "Quad-KEM must preserve ML-KEM/CnnLwe FO implicit rejection: {report:?}"
+    );
+    assert!(
+        report.outer_rejects_before_inner_cnn,
+        "Cascade outer Poly1305 must reject forged ciphertext before inner CNN-v2 runs: {report:?}"
+    );
+    assert_eq!(report.outer_forgery_samples, 200);
+    assert!(report.outer_sparse_mean_ns > 0.0);
+    assert!(report.outer_dense_mean_ns > 0.0);
+    assert!(report.outer_forgery_welch_t.is_finite());
+    assert!(
+        report.dual_kdf_resilience_verified,
+        "Dual-KDF half-collapse test must preserve ~0.50 avalanche from either surviving half: {report:?}"
+    );
+    assert!(
+        (0.40..=0.60).contains(&report.dual_kdf_argon_surviving_avalanche),
+        "Dual-KDF Argon2id surviving half avalanche must be near 0.50, got {}",
+        report.dual_kdf_argon_surviving_avalanche
+    );
+    assert!(
+        (0.40..=0.60).contains(&report.dual_kdf_chaos_surviving_avalanche),
+        "Dual-KDF cnn_kdf_memhard surviving half avalanche must be near 0.50, got {}",
+        report.dual_kdf_chaos_surviving_avalanche
     );
 }

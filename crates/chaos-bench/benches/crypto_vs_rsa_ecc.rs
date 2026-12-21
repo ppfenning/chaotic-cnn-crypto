@@ -1,6 +1,7 @@
 //! Criterion benchmark suite comparing pure-chaos KEMs (`ChebyshevFp`, `LattesFp`,
-//! `HybridChaos`, `CnnLwe`, `PqHybridChaos`), `CNN v2` AEAD (6-map & 2-map), and
-//! `cnn_kdf_memhard` (`1 MiB`, `16 MiB`, `64 MiB`) against `RSA-2048/3072`,
+//! `HybridChaos`, `CnnLwe`, `PqHybridChaos`), `Shielded v3` (`ML-KEM-768`, `Shielded-Quad-KEM`,
+//! `Shield-Cascade-6map/2map`, `Shield-Fast-ChaCha`, `Shield-Dual-KDF`), `CNN v2` AEAD (6-map &
+//! 2-map), and `cnn_kdf_memhard` / `Argon2id` (`1 MiB`, `16 MiB`, `64 MiB`) against `RSA-2048/3072`,
 //! `ECC-P256/X25519`, `AES-256-GCM`, and `ChaCha20-Poly1305`.
 
 #![forbid(unsafe_code)]
@@ -12,7 +13,13 @@ use chaos_core::{
     DEFAULT_RECIPE, FAST_RECIPE, MapRegistry, MemHardParams, cnn_kdf_memhard, seal_payload,
 };
 use chaos_kem::{KemMode, decaps, encaps_with_seed, keygen_from_seed};
+use chaos_shield::{
+    ShieldStreamProfile, argon2id_only_kdf, quad_decaps, quad_encaps_with_seed,
+    quad_keygen_from_seed, shield_kdf_passphrase, shield_seal_payload,
+};
 use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
+use fips203::ml_kem_768;
+use fips203::traits::{Decaps as _, Encaps as _, KeyGen as _};
 use p256::ecdh::EphemeralSecret as P256EphemeralSecret;
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::SeedableRng;
@@ -49,6 +56,37 @@ fn bench_asymmetric_kem(c: &mut Criterion) {
         });
     }
     chaos_group.finish();
+
+    // ML-KEM-768 and Shielded-Quad-KEM
+    let mut shield_group = c.benchmark_group("asymmetric/shielded_kem");
+    let ml_d = [0x12u8; 32];
+    let ml_z = [0x13u8; 32];
+    let ml_m = [0x14u8; 32];
+    let (ml_ek, ml_dk) = ml_kem_768::KG::keygen_from_seed(ml_d, ml_z);
+    let (_, ml_ct) = ml_ek.encaps_from_seed(&ml_m);
+    shield_group.bench_function("ML-KEM-768/keygen", |b| {
+        b.iter(|| black_box(ml_kem_768::KG::keygen_from_seed(black_box(ml_d), black_box(ml_z))));
+    });
+    shield_group.bench_function("ML-KEM-768/encaps", |b| {
+        b.iter(|| black_box(ml_ek.encaps_from_seed(black_box(&ml_m))));
+    });
+    shield_group.bench_function("ML-KEM-768/decaps", |b| {
+        b.iter(|| black_box(ml_dk.try_decaps(black_box(&ml_ct))));
+    });
+
+    let (q_pk, q_sk) = quad_keygen_from_seed(&seed);
+    if let Ok((q_cap, _)) = quad_encaps_with_seed(&q_pk, &eph_seed) {
+        shield_group.bench_function("Shielded-Quad-KEM/keygen", |b| {
+            b.iter(|| black_box(quad_keygen_from_seed(black_box(&seed))));
+        });
+        shield_group.bench_function("Shielded-Quad-KEM/encaps", |b| {
+            b.iter(|| black_box(quad_encaps_with_seed(black_box(&q_pk), black_box(&eph_seed))));
+        });
+        shield_group.bench_function("Shielded-Quad-KEM/decaps", |b| {
+            b.iter(|| black_box(quad_decaps(black_box(&q_sk), black_box(&q_cap))));
+        });
+    }
+    shield_group.finish();
 
     // ECC baselines: P-256 and X25519
     let mut ecc_group = c.benchmark_group("asymmetric/ecc");
@@ -179,6 +217,60 @@ fn bench_symmetric_throughput(c: &mut Criterion) {
             });
         });
 
+        group.bench_with_input(
+            BenchmarkId::new("Shield-Cascade-6map", label),
+            &payload,
+            |b, data| {
+                b.iter(|| {
+                    black_box(shield_seal_payload(
+                        ShieldStreamProfile::Cascade,
+                        &key,
+                        &nonce24,
+                        aad,
+                        &DEFAULT_RECIPE,
+                        &registry,
+                        black_box(data),
+                    ))
+                });
+            },
+        );
+
+        group.bench_with_input(
+            BenchmarkId::new("Shield-Cascade-2map", label),
+            &payload,
+            |b, data| {
+                b.iter(|| {
+                    black_box(shield_seal_payload(
+                        ShieldStreamProfile::Cascade,
+                        &key,
+                        &nonce24,
+                        aad,
+                        &FAST_RECIPE,
+                        &registry,
+                        black_box(data),
+                    ))
+                });
+            },
+        );
+
+        group.bench_with_input(
+            BenchmarkId::new("Shield-Fast-ChaCha", label),
+            &payload,
+            |b, data| {
+                b.iter(|| {
+                    black_box(shield_seal_payload(
+                        ShieldStreamProfile::FastChaCha,
+                        &key,
+                        &nonce24,
+                        aad,
+                        &FAST_RECIPE,
+                        &registry,
+                        black_box(data),
+                    ))
+                });
+            },
+        );
+
         group.bench_with_input(BenchmarkId::new("AES-256-GCM", label), &payload, |b, data| {
             b.iter(|| black_box(aes.encrypt(aes_nonce, black_box(data.as_slice()))));
         });
@@ -198,7 +290,7 @@ fn bench_kdf_memhard(c: &mut Criterion) {
     let passphrase = b"ergodic-benchmark-passphrase";
     let salt = [0xD4u8; 32];
 
-    let mut group = c.benchmark_group("kdf/cnn_kdf_memhard");
+    let mut group = c.benchmark_group("kdf/memhard");
     group.sample_size(10);
     for (label, m_cost_kib) in [
         ("1MiB", 1_024u32),
@@ -209,9 +301,27 @@ fn bench_kdf_memhard(c: &mut Criterion) {
             m_cost_kib,
             t_cost: 2,
         };
-        group.bench_function(label, |b| {
+        group.bench_function(BenchmarkId::new("Argon2id", label), |b| {
+            b.iter(|| {
+                black_box(argon2id_only_kdf(
+                    black_box(passphrase),
+                    black_box(&salt),
+                    black_box(params),
+                ))
+            });
+        });
+        group.bench_function(BenchmarkId::new("cnn_kdf_memhard", label), |b| {
             b.iter(|| {
                 black_box(cnn_kdf_memhard(
+                    black_box(passphrase),
+                    black_box(&salt),
+                    black_box(params),
+                ))
+            });
+        });
+        group.bench_function(BenchmarkId::new("Shield-Dual-KDF", label), |b| {
+            b.iter(|| {
+                black_box(shield_kdf_passphrase(
                     black_box(passphrase),
                     black_box(&salt),
                     black_box(params),
