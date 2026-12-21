@@ -183,8 +183,8 @@ def plot_fig2_cryptanalysis(summary: dict) -> None:
     bergamo_iters = float(summary["attack_1_bergamo"]["iterations"])
     sqrt_scale = 2.0 ** (0.5 * bits)
 
-    # Panel (a): Log-scale crack operations with slight horizontal dodge & offset slope guide
-    ax_a.plot(bits - 0.30, cheb, "o-", color="#1E88E5", lw=1.15, ms=4.0, label="ChebyshevFp (0.481)")
+    # Panel (a): Log-scale crack operations at exact bit sizes
+    ax_a.plot(bits, cheb, "o-", color="#1E88E5", lw=1.15, ms=4.0, label="ChebyshevFp (0.481)")
     ax_a.plot(
         bits,
         latt,
@@ -196,9 +196,9 @@ def plot_fig2_cryptanalysis(summary: dict) -> None:
         markeredgewidth=1.15,
         label="LattesFp (0.493)",
     )
-    ax_a.plot(bits + 0.30, ecc, "^-", color="#2E7D32", lw=1.15, ms=4.0, label="ECC (0.530)")
+    ax_a.plot(bits, ecc, "^-", color="#2E7D32", lw=1.15, ms=4.0, label="ECC (0.530)")
     ax_a.plot(bits, 0.32 * sqrt_scale, "--", color="#555555", lw=0.95, label=r"$\propto 2^{b/2}$ slope guide")
-    ax_a.plot(bits, rsa, "d-.", color="#FB8C00", lw=1.1, ms=3.5, label="Toy RSA trial div.")
+    ax_a.plot(bits, rsa, "d-.", color="#FB8C00", lw=1.1, ms=3.5, label="Toy RSA Pollard-Brent")
     ax_a.axhline(
         bergamo_iters,
         color="#D32F2F",
@@ -244,8 +244,9 @@ def plot_fig2_cryptanalysis(summary: dict) -> None:
     lin_bias = np.array([row["max_linear_bias"] for row in rounds_data], dtype=float)
 
     ax_c.plot(r_vals, diff_flip, "o-", color="#1E88E5", lw=1.4, ms=4.2, label="Diff. bit-flip")
-    ax_c.plot(r_vals, lin_bias, "s-", color="#D81B60", lw=1.4, ms=4.0, label="Max linear bias")
-    ax_c.axhline(0.5, color="#555555", ls="--", lw=0.9, label="Ideal (0.50)")
+    ax_c.plot(r_vals, lin_bias, "s-", color="#D81B60", lw=1.4, ms=4.0, label="Max bias (MC ~0.04)")
+    ax_c.axhline(0.5, color="#555555", ls="--", lw=0.9, label="Diff. ideal (0.50)")
+    ax_c.axhline(0.040, color="#D81B60", ls=":", lw=0.8, alpha=0.65)
     ax_c.axvline(6.0, color="#2E7D32", ls=":", lw=1.15, label="BLOCK_ROUNDS=6")
     ax_c.set_xticks([0, 1, 2, 3, 4, 5, 6])
     ax_c.set_xlim(-0.3, 6.4)
