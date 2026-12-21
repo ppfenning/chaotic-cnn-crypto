@@ -207,6 +207,21 @@ impl MapRegistry {
         Ok(Self { custom })
     }
 
+    /// Validate that `recipe` contains `1..=16` registered map IDs without instantiating state.
+    pub fn validate_recipe(&self, recipe: &[u8]) -> Result<(), CoreError> {
+        if recipe.is_empty() || recipe.len() > MAX_RECIPE_LEN {
+            return Err(CoreError::InvalidRecipe);
+        }
+        for &id in recipe {
+            if MapKind::from_id(id).is_none()
+                && (id < CUSTOM_ID_MIN || !self.custom.contains_key(&id))
+            {
+                return Err(CoreError::UnknownMapId(id));
+            }
+        }
+        Ok(())
+    }
+
     /// Instantiate a recipe of `1..=16` map IDs with index-domain-separated seeds.
     pub fn instantiate_recipe(
         &self,
@@ -278,11 +293,10 @@ const fn seed_fp_range(word: u64, lo: Fp64, hi: Fp64) -> Fp64 {
 /// Bounded capacity perturbation in `[-2^-36, 2^-36)` (Q16.48 raw in `[-4096, 4095]`).
 #[inline]
 const fn tiny_perturbation(perturbation: u64, lane: u64) -> Fp64 {
-    if perturbation == 0 {
-        return Fp64::from_raw(0);
-    }
+    let nz = ((perturbation | perturbation.wrapping_neg()) >> 63) & 1;
+    let mask = 0_i64.wrapping_sub(nz as i64);
     let mixed = splitmix64(perturbation ^ lane.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-    let signed = ((mixed >> 51) as i64) - 4096;
+    let signed = (((mixed >> 51) as i64) - 4096) & mask;
     Fp64::from_raw(signed)
 }
 
@@ -305,11 +319,9 @@ fn init_built_in(kind: MapKind, seed: [u64; 4]) -> MapState {
         MapKind::LorenzRk4 => {
             // Seed on either wing away from the unstable origin fixed point.
             let x_mag = seed_fp_range(seed[0], Fp64::from_ratio(1, 1), Fp64::from_ratio(15, 1));
-            let x = if (seed[3] & 1) == 0 {
-                x_mag
-            } else {
-                Fp64::from_raw(x_mag.raw().saturating_neg())
-            };
+            let neg_mask = 0_u64.wrapping_sub(seed[3] & 1);
+            let x_raw = ((x_mag.raw() as u64) ^ neg_mask).wrapping_sub(neg_mask) as i64;
+            let x = Fp64::from_raw(x_raw);
             let y = seed_fp_range(seed[1], Fp64::from_ratio(-15, 1), Fp64::from_ratio(15, 1));
             let z = seed_fp_range(seed[2], Fp64::from_ratio(15, 1), Fp64::from_ratio(35, 1));
             ([x.raw(), y.raw(), z.raw()], 0)
@@ -496,12 +508,10 @@ fn step_built_in(
             let one_minus_x = (1_u128 << 64) - x_u128;
             let prod = (x_u128 * one_minus_x) >> 64;
             let raw_next = ((prod * (param as u128)) >> 62) as u64;
-            let low_pert = if perturbation == 0 {
-                0
-            } else {
-                splitmix64(perturbation) & 0xFFFF
-            };
-            // Odd-LSB guard prevents collapse into sinks 0 and 2^63.
+            let nz = ((perturbation | perturbation.wrapping_neg()) >> 63) & 1;
+            let nz_mask = 0_u64.wrapping_sub(nz);
+            let low_pert = splitmix64(perturbation) & 0xFFFF & nz_mask;
+            // Odd-LSB guard prevents dyadic trailing-zero cascades into raw 0 across 2^63 odd states.
             let next = (raw_next ^ low_pert) | 1;
 
             let sample = MapSample {

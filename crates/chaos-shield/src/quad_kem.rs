@@ -10,7 +10,7 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSec
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::error::ShieldError;
-use crate::kdf::{blake3_derive_inputs, xor_32};
+use crate::kdf::{blake3_derive_inputs, blake3_keyed_prf, xor_32};
 
 const X25519_LEN: usize = 32;
 const MLKEM_PK_LEN: usize = ml_kem_768::EK_LEN; // 1184
@@ -41,7 +41,8 @@ const ENCAPS_MLKEM_DOMAIN: &str = "ergodic-v3-quad-encaps-mlkem";
 const ENCAPS_LATTES_DOMAIN: &[u8] = b"ergodic-v3-quad-encaps-lattes";
 const ENCAPS_CNNLWE_DOMAIN: &[u8] = b"ergodic-v3-quad-encaps-cnnlwe";
 
-const COMBINE_STD_DOMAIN: &str = "ergodic-v3-quad-kem-std";
+const COMBINE_X25519_PRF_DOMAIN: &[u8] = b"ergodic-v3-quad-kem-x25519-prf";
+const COMBINE_MLKEM_PRF_DOMAIN: &[u8] = b"ergodic-v3-quad-kem-mlkem-prf";
 const COMBINE_CHAOS_DOMAIN: &[u8] = b"ergodic-v3-quad-kem-chaos";
 
 /// Quad-rail hybrid public key (`X25519 || ML-KEM-768 || LattesFp-256 || CnnLwe-768`).
@@ -347,10 +348,10 @@ pub fn quad_decaps(
     ))
 }
 
-/// Dual-PRF transcript-bound combiner for all 4 KEM rails.
+/// Key-disjoint split-PRF transcript-bound combiner for all 4 KEM rails.
 ///
-/// XORs `BLAKE3::derive_key` over all 4 shared secrets + `(pk_bytes, capsule)` with
-/// `cnn_kdf` over the chaos-only shared secrets (`ss_lattes`, `ss_cnnlwe`) + `(pk_bytes, capsule)`.
+/// Computes `BLAKE3_keyed(ss_x25519, tau) XOR BLAKE3_keyed(ss_mlkem, tau) XOR cnn_kdf((ss_lattes, ss_cnnlwe), tau)`
+/// with strict two-way key disjointness between the standard keyed-BLAKE3 PRFs and `cnn_kdf`.
 pub fn combine_quad_shared_secrets(
     ss_x25519: &[u8; 32],
     ss_mlkem: &[u8; 32],
@@ -359,10 +360,17 @@ pub fn combine_quad_shared_secrets(
     pk_bytes: &[u8],
     capsule: &[u8],
 ) -> [u8; 32] {
-    let std_half = Zeroizing::new(blake3_derive_inputs(
-        COMBINE_STD_DOMAIN,
-        &[ss_x25519, ss_mlkem, ss_lattes, ss_cnnlwe, pk_bytes, capsule],
+    let x25519_prf = Zeroizing::new(blake3_keyed_prf(
+        ss_x25519,
+        COMBINE_X25519_PRF_DOMAIN,
+        &[pk_bytes, capsule],
     ));
+    let mlkem_prf = Zeroizing::new(blake3_keyed_prf(
+        ss_mlkem,
+        COMBINE_MLKEM_PRF_DOMAIN,
+        &[pk_bytes, capsule],
+    ));
+    let std_half = Zeroizing::new(xor_32(&x25519_prf, &mlkem_prf));
     let chaos_half = Zeroizing::new(cnn_kdf(
         COMBINE_CHAOS_DOMAIN,
         &[ss_lattes, ss_cnnlwe, pk_bytes, capsule],

@@ -4,7 +4,7 @@ use chaos_core::{AeadSession, CHUNK_SIZE, EncryptedChunk, MapRegistry, TAG_LEN, 
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::ShieldError;
-use crate::kdf::{blake3_derive_inputs, xor_32};
+use crate::kdf::{blake3_keyed_prf, xor_32};
 
 /// Per-chunk authentication overhead in `Cascade` mode (`32` B inner `CNN-v2` tag + `16` B outer `Poly1305` tag).
 pub const CASCADE_EXTRA_LEN: usize = 48;
@@ -37,18 +37,73 @@ impl ShieldStreamProfile {
             ShieldStreamProfile::FastChaCha => FAST_CHACHA_TAG_LEN,
         }
     }
+
+    #[inline]
+    const fn domain_tag(self) -> &'static [u8] {
+        match self {
+            ShieldStreamProfile::Cascade => b"cascade-v3",
+            ShieldStreamProfile::FastChaCha => b"fast-chacha-v3",
+        }
+    }
+}
+
+#[derive(Clone)]
+enum InnerChaosState {
+    None,
+    Deferred {
+        root_key: Zeroizing<[u8; 32]>,
+        nonce: Zeroizing<[u8; 24]>,
+        recipe: Vec<u8>,
+        registry: MapRegistry,
+    },
+    Active(AeadSession),
+}
+
+impl InnerChaosState {
+    fn into_active(self, profile_tag: &[u8], aad: &[u8]) -> Result<AeadSession, ShieldError> {
+        match self {
+            Self::Active(sess) => Ok(sess),
+            Self::Deferred {
+                root_key,
+                nonce,
+                recipe,
+                registry,
+            } => {
+                let k_chaos = Zeroizing::new(cnn_kdf(
+                    CHAOS_KEY_DOMAIN,
+                    &[profile_tag, &*root_key, &*nonce, &recipe],
+                ));
+                let nonce_chaos_full = Zeroizing::new(cnn_kdf(
+                    CHAOS_NONCE_DOMAIN,
+                    &[profile_tag, &*root_key, &*nonce, &recipe],
+                ));
+                let mut nonce_chaos = Zeroizing::new([0u8; 24]);
+                nonce_chaos.copy_from_slice(&nonce_chaos_full[..24]);
+                Ok(AeadSession::new(
+                    &k_chaos,
+                    &nonce_chaos,
+                    aad,
+                    &recipe,
+                    &registry,
+                )?)
+            }
+            Self::None => Err(ShieldError::InvalidHeader),
+        }
+    }
 }
 
 /// Pure streaming shielded AEAD session with owned `self` state transitions.
 ///
 /// All secret key material and inner chaotic sponge state are zeroized on drop.
+/// In `Cascade` mode, inner `CNN-v2` key derivation and AAD absorption are deferred
+/// until chunk 0's outer `ChaCha20-Poly1305` authentication succeeds on decryption.
 #[derive(Clone)]
 pub struct ShieldAeadSession {
     profile: ShieldStreamProfile,
     chacha_key: Zeroizing<[u8; 32]>,
     base_nonce_chacha: Zeroizing<[u8; 12]>,
     aad: Vec<u8>,
-    inner_chaos: Option<AeadSession>,
+    inner_chaos: InnerChaosState,
 }
 
 impl ZeroizeOnDrop for ShieldAeadSession {}
@@ -87,41 +142,47 @@ impl ShieldAeadSession {
         recipe: &[u8],
         registry: &MapRegistry,
     ) -> Result<Self, ShieldError> {
-        let k_chacha = Zeroizing::new(blake3_derive_inputs(
-            CHACHA_KEY_DOMAIN,
-            &[key, nonce, recipe],
+        registry.validate_recipe(recipe)?;
+        let profile_tag = profile.domain_tag();
+
+        let k_chacha = Zeroizing::new(blake3_keyed_prf(
+            key,
+            CHACHA_KEY_DOMAIN.as_bytes(),
+            &[profile_tag, nonce, recipe],
         ));
-        let nonce_chacha_full = Zeroizing::new(blake3_derive_inputs(
-            CHACHA_NONCE_DOMAIN,
-            &[key, nonce, recipe],
+        let nonce_chacha_full = Zeroizing::new(blake3_keyed_prf(
+            key,
+            CHACHA_NONCE_DOMAIN.as_bytes(),
+            &[profile_tag, nonce, recipe],
         ));
         let mut base_nonce_chacha = Zeroizing::new([0u8; 12]);
         base_nonce_chacha.copy_from_slice(&nonce_chacha_full[..12]);
 
-        let k_chaos = Zeroizing::new(cnn_kdf(CHAOS_KEY_DOMAIN, &[key, nonce, recipe]));
-        let nonce_chaos_full = Zeroizing::new(cnn_kdf(CHAOS_NONCE_DOMAIN, &[key, nonce, recipe]));
-        let mut nonce_chaos = Zeroizing::new([0u8; 24]);
-        nonce_chaos.copy_from_slice(&nonce_chaos_full[..24]);
-
         match profile {
-            ShieldStreamProfile::Cascade => {
-                let inner = AeadSession::new(&k_chaos, &nonce_chaos, aad, recipe, registry)?;
-                Ok(Self {
-                    profile,
-                    chacha_key: k_chacha,
-                    base_nonce_chacha,
-                    aad: aad.to_vec(),
-                    inner_chaos: Some(inner),
-                })
-            }
+            ShieldStreamProfile::Cascade => Ok(Self {
+                profile,
+                chacha_key: k_chacha,
+                base_nonce_chacha,
+                aad: aad.to_vec(),
+                inner_chaos: InnerChaosState::Deferred {
+                    root_key: Zeroizing::new(*key),
+                    nonce: Zeroizing::new(*nonce),
+                    recipe: recipe.to_vec(),
+                    registry: registry.clone(),
+                },
+            }),
             ShieldStreamProfile::FastChaCha => {
+                let k_chaos = Zeroizing::new(cnn_kdf(
+                    CHAOS_KEY_DOMAIN,
+                    &[profile_tag, key, nonce, recipe],
+                ));
                 let k_fast = Zeroizing::new(xor_32(&k_chacha, &k_chaos));
                 Ok(Self {
                     profile,
                     chacha_key: k_fast,
                     base_nonce_chacha,
                     aad: aad.to_vec(),
-                    inner_chaos: None,
+                    inner_chaos: InnerChaosState::None,
                 })
             }
         }
@@ -144,7 +205,9 @@ impl ShieldAeadSession {
 
         match self.profile {
             ShieldStreamProfile::Cascade => {
-                let inner = self.inner_chaos.ok_or(ShieldError::InvalidHeader)?;
+                let inner = self
+                    .inner_chaos
+                    .into_active(self.profile.domain_tag(), &self.aad)?;
                 let (next_inner, inner_chunk) = inner.seal_chunk(chunk_index, is_final, plaintext)?;
 
                 let mut inner_body = Vec::with_capacity(inner_chunk.ciphertext.len() + TAG_LEN);
@@ -167,7 +230,7 @@ impl ShieldAeadSession {
                         chacha_key: self.chacha_key,
                         base_nonce_chacha: self.base_nonce_chacha,
                         aad: self.aad,
-                        inner_chaos: Some(next_inner),
+                        inner_chaos: InnerChaosState::Active(next_inner),
                     },
                     outer,
                 ))
@@ -242,7 +305,9 @@ impl ShieldAeadSession {
                 };
                 inner_body.zeroize();
 
-                let inner = self.inner_chaos.ok_or(ShieldError::InvalidHeader)?;
+                let inner = self
+                    .inner_chaos
+                    .into_active(self.profile.domain_tag(), &self.aad)?;
                 let (next_inner, plaintext) = inner.open_chunk(chunk_index, &chunk)?;
 
                 Ok((
@@ -251,7 +316,7 @@ impl ShieldAeadSession {
                         chacha_key: self.chacha_key,
                         base_nonce_chacha: self.base_nonce_chacha,
                         aad: self.aad,
-                        inner_chaos: Some(next_inner),
+                        inner_chaos: InnerChaosState::Active(next_inner),
                     },
                     plaintext,
                 ))

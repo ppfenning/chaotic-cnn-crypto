@@ -303,8 +303,9 @@ impl Fp64 {
     /// Table-free pure-integer `(sin(self), cos(self))` in Q16.48.
     ///
     /// Reduces `self` modulo `TWO_PI` into `[0, 2*pi)`, folds to `[-pi/4, pi/4]`
-    /// via branchless quadrant masks, and evaluates high-precision odd/even
-    /// polynomials in Q16.60 `i128` arithmetic (max error `<= 1 ULP` in Q16.48).
+    /// via branchless quadrant masks, and evaluates truncated degree-15/14 odd/even
+    /// Maclaurin polynomials in Q16.60 `i128` arithmetic (faithfully rounded to `<= 1.13 ULP`
+    /// on `[0, TWO_PI)`).
     #[inline]
     pub const fn sin_cos(self) -> (Self, Self) {
         let x_u64 = self.wrap_two_pi().0 as u64;
