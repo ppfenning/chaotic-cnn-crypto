@@ -432,7 +432,7 @@ fn fp64_fast_div_fold_wrap_100k_zero_ulp_parity() {
             0 => (1_i64) << ((next_u64(&mut rng) % 63) as u32),
             1 => (next_u64(&mut rng) & (i64::MAX as u64)).max(1) as i64,
             2 => ((next_u64(&mut rng) & 0x000F_FFFF_FFFF_FFFF).max(1)) as i64,
-            3 => -(next_u64(&mut rng) as i64).abs(),
+            3 => -((next_u64(&mut rng) >> 1) as i64),
             _ => ((next_u64(&mut rng) & 0x00FF_FFFF_FFFF_FFFF) | (1_u64 << 48)) as i64,
         };
         let got = Fp64::from_raw(a_raw).div_pos(Fp64::from_raw(d_raw)).raw();

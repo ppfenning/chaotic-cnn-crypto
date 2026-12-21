@@ -62,8 +62,8 @@ const TWO_PI_U64: u64 = 1_768_559_438_007_110;
 const TWO_PI_BARRETT_MUL: u64 = 11_743_562_013_128_005_363;
 /// Minimax linear reciprocal seed constants in Q2.62 for `[0.5, 1.0)`:
 /// `NR_C1 = floor((48 << 62) / 17)`, `NR_C2 = floor((32 << 62) / 17)`.
-const NR_C1: u64 = 13_019_884_716_252_645_849;
-const NR_C2: u64 = 8_679_923_144_168_430_566;
+const NR_C1: u64 = 13_021_231_110_853_801_140;
+const NR_C2: u64 = 8_680_820_740_569_200_760;
 
 #[inline]
 const fn nr_step_q62(d_norm: u128, x: u64) -> u64 {
@@ -192,7 +192,7 @@ impl Fp64 {
 
     /// Q16.48 division by a positive denominator, clamping `pos_den` to raw `>= 1`.
     ///
-    /// Uses 5 unrolled Q2.62 Newton-Raphson reciprocal multiplies with 3 fixed
+    /// Uses 5 unrolled Q2.62 Newton-Raphson reciprocal steps with 4 fixed
     /// arithmetic-masked adjustments for 0-ULP exact parity with truncating
     /// integer division and zero `/` or `%` instructions.
     #[inline]
