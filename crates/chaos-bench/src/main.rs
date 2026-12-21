@@ -1261,7 +1261,7 @@ fn format_markdown_report(s: &BenchmarkSummary) -> String {
     );
     let _ = writeln!(
         md,
-        "| **`Shield-Fast-ChaCha`** | **Shielded v3** | `256-bit` (ChaCha20-Poly1305 keyed by `BLAKE3 XOR cnn_kdf`) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** |"
+        "| **`Shield-Fast-ChaCha`** | **Shielded v3** | `256-bit` (ChaCha20-Poly1305 keyed by `keyed BLAKE3 XOR cnn_kdf`) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** |"
     );
     let _ = writeln!(
         md,
@@ -1295,7 +1295,10 @@ fn format_markdown_report(s: &BenchmarkSummary) -> String {
         s.attack_7_timing.blinding_invariant
     );
     let cnn_audit_status = if s.attack_7_timing.constant_time_div_pass {
-        "**`UNCRACKED`**".to_string()
+        format!(
+            "**`UNCRACKED`** *(Attack 7 `Fp64::div_pos` CT audit: **PASS**, Welch `t = {:.2}`)*",
+            s.attack_7_timing.welch_t_statistic
+        )
     } else {
         format!(
             "**`UNCRACKED`** *(Attack 7 `Fp64::div_pos` timing: **WARN**, Welch `t = {:.2}`; LLVM 128-bit cmov lowering)*",

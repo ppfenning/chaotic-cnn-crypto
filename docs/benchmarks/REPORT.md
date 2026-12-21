@@ -6,14 +6,14 @@
 |---|---|---|---|---|
 | **`Shielded-Quad-KEM`** | **Shielded v3** | `>= 128-bit` (4-rail: X25519 + ML-KEM-768 + LattesFp + CnnLwe-768; 3-of-4 resilience verified=true) | **Resistant** (FIPS 203 ML-KEM-768 + CnnLwe-768 ~2^165.6 quantum Core-SVP) | **`UNCRACKED`** |
 | **`Shield-Cascade-AEAD`** | **Shielded v3** | `256-bit` (outer ChaCha20-Poly1305 + inner CNN-v2; outer rejects before CNN=true) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** *(Attack 9 outer Poly1305 CT gate: **PASS**, Welch `t = -0.58`)* |
-| **`Shield-Fast-ChaCha`** | **Shielded v3** | `256-bit` (ChaCha20-Poly1305 keyed by `BLAKE3 XOR cnn_kdf`) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** |
+| **`Shield-Fast-ChaCha`** | **Shielded v3** | `256-bit` (ChaCha20-Poly1305 keyed by `keyed BLAKE3 XOR cnn_kdf`) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** |
 | **`Shield-Dual-KDF`** | **Shielded v3** | `64 MiB` Argon2id + `64 MiB` `cnn_kdf_memhard` (half-collapse verified=true) | **Resistant** (dual memory-hard) | **`UNCRACKED`** |
 | **`PqHybridChaos`** *(default)* | `ergodic` Production | `>= 128-bit` (3-rail: ChebyshevFp + LattesFp + CnnLwe-768) | **Resistant** (`CnnLwe-768` ~2^165.6 quantum Core-SVP) | **`UNCRACKED`** |
 | **`CnnLwe-768`** | `ergodic` Production | `~182.5-bit` Core-SVP (BKZ-625, FO IND-CCA2 verified=true) | **Resistant** (`~165.6-bit` quantum Core-SVP) | **`UNCRACKED`** |
 | **`HybridChaos`** | `ergodic` Production | `>= 128-bit` (ChebyshevFp-3072 + LattesFp-256) | Vulnerable to Shor (use `PqHybridChaos` for PQ) | **`UNCRACKED`** |
 | **`ChebyshevFp-3072`** | `ergodic` Production | `~128-bit` (GNFS / RFC 3526 Group 15; twist rejected=true) | Vulnerable to Shor | **`UNCRACKED`** |
 | **`LattesFp-256`** | `ergodic` Production | `~128-bit` (Pollard-rho; projective blinding verified=true) | Vulnerable to Shor | **`UNCRACKED`** |
-| **`CNN-v2-Ratcheted`** | `ergodic` Production | `256-bit` key / `256-bit` tag (6/8 rounds, per-chunk ratchet, div-free `Fp64`) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** |
+| **`CNN-v2-Ratcheted`** | `ergodic` Production | `256-bit` key / `256-bit` tag (6/8 rounds, per-chunk ratchet, div-free `Fp64`) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** *(Attack 7 `Fp64::div_pos` CT audit: **PASS**, Welch `t = -0.11`)* |
 | **`MemHard-KDF`** (`cnn_kdf_memhard`) | `ergodic` Production | `64 MiB` data-independent Argon2i-style chaotic arena (`t=2`) | **Resistant** (memory-hard) | **`UNCRACKED`** |
 | `Float64-Chebyshev` (Attack 1) | Control Baseline | Broken (`arccos`-lifting recovers secret in 1479 iters) | Broken | **`CRACKED — expected`** |
 | `Unvalidated-Chebyshev` (Attack 2) | Control Baseline | Broken (twist oracle leaks mod `18480` in 6 queries) | Broken | **`CRACKED — expected`** |
