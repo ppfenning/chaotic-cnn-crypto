@@ -411,3 +411,71 @@ fn cnn_kdf_memhard_determinism_sensitivity_and_param_validation() {
         );
     }
 }
+
+
+#[test]
+fn fp64_fast_div_fold_wrap_100k_zero_ulp_parity() {
+    fn next_u64(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let z = (*state ^ (*state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    let mut rng = 0xD1B5_4A32_D192_ED03_u64;
+    let two_pi = Fp64::TWO_PI.raw() as i128;
+
+    // 1. 100,000 div_pos cases across sparse powers of two, full random denominators, and saturation.
+    for i in 0..100_000_usize {
+        let a_raw = next_u64(&mut rng) as i64;
+        let d_raw = match i % 5 {
+            0 => (1_i64) << ((next_u64(&mut rng) % 63) as u32),
+            1 => (next_u64(&mut rng) & (i64::MAX as u64)).max(1) as i64,
+            2 => ((next_u64(&mut rng) & 0x000F_FFFF_FFFF_FFFF).max(1)) as i64,
+            3 => -((next_u64(&mut rng) >> 1) as i64),
+            _ => ((next_u64(&mut rng) & 0x00FF_FFFF_FFFF_FFFF) | (1_u64 << 48)) as i64,
+        };
+        let got = Fp64::from_raw(a_raw).div_pos(Fp64::from_raw(d_raw)).raw();
+        let den = if d_raw <= 0 { 1_i128 } else { d_raw as i128 };
+        let want = (((a_raw as i128) << Fp64::FRAC_BITS) / den)
+            .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        assert_eq!(got, want, "div_pos mismatch at i={i}, a={a_raw}, d={d_raw}");
+    }
+
+    // 2. 100,000 wrap_two_pi cases including exact multiples of TWO_PI and i64 extrema.
+    for k in [0_i128, 1, 2, 100, 2607, 5214, 5215] {
+        for delta in [-2_i128, -1, 0, 1, 2] {
+            for sign in [1_i128, -1] {
+                let v = sign * (k * two_pi + delta);
+                if v >= i64::MIN as i128 && v <= i64::MAX as i128 {
+                    let got = Fp64::from_raw(v as i64).wrap_two_pi().raw();
+                    let want = v.rem_euclid(two_pi) as i64;
+                    assert_eq!(got, want, "wrap_two_pi boundary mismatch at v={v}");
+                }
+            }
+        }
+    }
+    for i in 0..100_000_usize {
+        let x_raw = next_u64(&mut rng) as i64;
+        let got = Fp64::from_raw(x_raw).wrap_two_pi().raw();
+        let want = (x_raw as i128).rem_euclid(two_pi) as i64;
+        assert_eq!(got, want, "wrap_two_pi mismatch at i={i}, x={x_raw}");
+    }
+
+    // 3. Power-of-two and non-power-of-two fold_symmetric parity.
+    let bounds = [
+        Fp64::from_ratio(2, 1),
+        Fp64::from_ratio(4, 1),
+        Fp64::from_ratio(128, 1),
+        Fp64::from_ratio(3, 1),
+        Fp64::from_ratio(7, 2),
+    ];
+    for i in 0..20_000_usize {
+        let x_raw = next_u64(&mut rng) as i64;
+        let b = bounds[i % bounds.len()];
+        let got = Fp64::from_raw(x_raw).fold_symmetric(b).raw();
+        let b128 = b.raw() as i128;
+        let want = (((x_raw as i128) + b128).rem_euclid(b128 * 2) - b128) as i64;
+        assert_eq!(got, want, "fold_symmetric mismatch at i={i}, x={x_raw}");
+    }
+}

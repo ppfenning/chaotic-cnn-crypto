@@ -1606,7 +1606,7 @@ fn format_markdown_report(s: &BenchmarkSummary) -> String {
     );
     let _ = writeln!(
         md,
-        "  - *Audit note:* `Fp64::div_pos` eliminates all CPU `idiv` instructions via a fixed 128-iteration bitwise shift-subtract `const fn` loop; any residual Welch `|t| >= 4.5` reflects LLVM's x86 `X86CmovConverter` lowering 128-bit `const fn` selects into conditional jumps (a known compiler-level limitation without `unsafe` inline assembly)."
+        "  - *Audit note:* `Fp64::div_pos` eliminates all CPU `idiv` instructions via 5 unrolled Q2.62 Newton-Raphson reciprocal multiplies + fixed arithmetic-masked adjustments (with power-of-two bitmask `fold_symmetric` and 1-multiply Barrett `wrap_two_pi`); any residual sub-nanosecond Welch `|t| >= 4.5` reflects LLVM x86 lowering of 128-bit `const fn` masks without `unsafe` inline assembly."
     );
     let _ = writeln!(
         md,
