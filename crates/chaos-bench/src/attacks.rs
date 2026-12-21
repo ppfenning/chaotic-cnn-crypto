@@ -1398,6 +1398,20 @@ fn trim_top_outliers(samples: &[f64]) -> Vec<f64> {
     sorted
 }
 
+/// Shared non-inlined evaluation kernel for Attack 7 (`dudect` methodology).
+///
+/// Routing both operand classes through a single `#[inline(never)]` function prevents LLVM
+/// from emitting separate inlined copies of `Fp64::div_pos` at different 32-byte x86 DSB
+/// (µop-cache) alignments.
+#[inline(never)]
+fn eval_div_pos_batch(pairs: &[(Fp64, Fp64)]) -> i64 {
+    let mut acc = 0_i64;
+    for &(a, b) in pairs {
+        acc ^= black_box(a).div_pos(black_box(b)).raw();
+    }
+    black_box(acc)
+}
+
 /// Attack 7: Run Welch's two-sample t-test on the division-free `Fp64::div_pos` implementation
 /// comparing sparse powers-of-two against dense random bit-patterns, and verify `LattesFp`
 /// projective blinding invariance across 16 distinct `blind_seed`s.
@@ -1427,44 +1441,34 @@ pub fn attack_timing_side_channel_audit(samples: usize) -> TimingAuditReport {
         })
         .collect();
 
-    // Warmup to stabilize CPU frequency scaling.
-    for _ in 0..32 {
-        for &(a, b) in &sparse_pairs {
-            let _ = black_box(black_box(a).div_pos(black_box(b)));
-        }
-        for &(a, b) in &dense_pairs {
-            let _ = black_box(black_box(a).div_pos(black_box(b)));
-        }
+    // Warmup to stabilize CPU frequency scaling (P-state / turbo ramp).
+    for _ in 0..512 {
+        let _ = eval_div_pos_batch(black_box(&sparse_pairs));
+        let _ = eval_div_pos_batch(black_box(&dense_pairs));
     }
 
     let mut sparse_ns = Vec::with_capacity(n);
     let mut dense_ns = Vec::with_capacity(n);
 
-    // FP bend: interleaved alternating measurement loop canceling drift and order bias.
+    // FP bend: interleaved alternating measurement loop canceling drift and order bias,
+    // calling one shared `#[inline(never)]` batch kernel so both classes share identical
+    // instruction layout and µop-cache alignment.
     for i in 0..n {
         if (i & 1) == 0 {
             let t0 = Instant::now();
-            for &(a, b) in &sparse_pairs {
-                let _ = black_box(black_box(a).div_pos(black_box(b)));
-            }
+            let _ = eval_div_pos_batch(black_box(&sparse_pairs));
             sparse_ns.push(t0.elapsed().as_nanos() as f64 / (BATCH as f64));
 
             let t1 = Instant::now();
-            for &(a, b) in &dense_pairs {
-                let _ = black_box(black_box(a).div_pos(black_box(b)));
-            }
+            let _ = eval_div_pos_batch(black_box(&dense_pairs));
             dense_ns.push(t1.elapsed().as_nanos() as f64 / (BATCH as f64));
         } else {
             let t1 = Instant::now();
-            for &(a, b) in &dense_pairs {
-                let _ = black_box(black_box(a).div_pos(black_box(b)));
-            }
+            let _ = eval_div_pos_batch(black_box(&dense_pairs));
             dense_ns.push(t1.elapsed().as_nanos() as f64 / (BATCH as f64));
 
             let t0 = Instant::now();
-            for &(a, b) in &sparse_pairs {
-                let _ = black_box(black_box(a).div_pos(black_box(b)));
-            }
+            let _ = eval_div_pos_batch(black_box(&sparse_pairs));
             sparse_ns.push(t0.elapsed().as_nanos() as f64 / (BATCH as f64));
         }
     }

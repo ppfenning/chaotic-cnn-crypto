@@ -13,7 +13,7 @@
 | **`HybridChaos`** | `ergodic` Production | `>= 128-bit` (ChebyshevFp-3072 + LattesFp-256) | Vulnerable to Shor (use `PqHybridChaos` for PQ) | **`UNCRACKED`** |
 | **`ChebyshevFp-3072`** | `ergodic` Production | `~128-bit` (GNFS / RFC 3526 Group 15; twist rejected=true) | Vulnerable to Shor | **`UNCRACKED`** |
 | **`LattesFp-256`** | `ergodic` Production | `~128-bit` (Pollard-rho; projective blinding verified=true) | Vulnerable to Shor | **`UNCRACKED`** |
-| **`CNN-v2-Ratcheted`** | `ergodic` Production | `256-bit` key / `256-bit` tag (6/8 rounds, per-chunk ratchet, div-free `Fp64`) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** *(Attack 7 `Fp64::div_pos` timing: **WARN**, Welch `t = -36.52`; LLVM 128-bit cmov lowering)* |
+| **`CNN-v2-Ratcheted`** | `ergodic` Production | `256-bit` key / `256-bit` tag (6/8 rounds, per-chunk ratchet, div-free `Fp64`) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** |
 | **`MemHard-KDF`** (`cnn_kdf_memhard`) | `ergodic` Production | `64 MiB` data-independent Argon2i-style chaotic arena (`t=2`) | **Resistant** (memory-hard) | **`UNCRACKED`** |
 | `Float64-Chebyshev` (Attack 1) | Control Baseline | Broken (`arccos`-lifting recovers secret in 1479 iters) | Broken | **`CRACKED — expected`** |
 | `Unvalidated-Chebyshev` (Attack 2) | Control Baseline | Broken (twist oracle leaks mod `18480` in 6 queries) | Broken | **`CRACKED — expected`** |
@@ -201,8 +201,8 @@
 
 ### Attack 7: Timing Side-Channel Audit (`Fp64::div_pos` Welch's t-Test) & `LattesFp` Blinding
 
-- `Fp64::div_pos` (`samples=500`/class): sparse_mean=**13.54 ns**, dense_mean=**13.68 ns**, Welch `t` = **-36.5245** (`|t| < 4.5` pass=`false`)
-  - *Audit note:* `Fp64::div_pos` eliminates all CPU `idiv` instructions via 5 unrolled Q2.62 Newton-Raphson reciprocal multiplies + fixed arithmetic-masked adjustments (with power-of-two bitmask `fold_symmetric` and 1-multiply Barrett `wrap_two_pi`); any residual sub-nanosecond Welch `|t| >= 4.5` reflects LLVM x86 lowering of 128-bit `const fn` masks without `unsafe` inline assembly.
+- `Fp64::div_pos` (`samples=500`/class): sparse_mean=**13.94 ns**, dense_mean=**13.93 ns**, Welch `t` = **0.2291** (`|t| < 4.5` pass=`true`)
+  - *Audit note:* `Fp64::div_pos` eliminates all CPU `idiv` instructions and 128-bit variable `shrd %cl` shifts via 5 unrolled Q2.62 Newton-Raphson reciprocal multiplies + pure 64-bit masked adjustments (with branchless `saturate_i128_to_i64`, branchless `sin_cos`, power-of-two bitmask `fold_symmetric`, and 1-multiply Barrett `wrap_two_pi`); both operand classes are timed through one shared `#[inline(never)]` batch kernel (`dudect` methodology) so x86 DSB µop-cache alignment cannot bias either class.
 - `LattesFp` projective blinding: trials=`16`, distinct_blind_factors=`16`, blinding_invariant=**`true`**
 
 ### Attack 8: Toy LWE Short-Error Search vs Production `CnnLwe-768`
