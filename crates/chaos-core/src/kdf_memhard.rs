@@ -1,4 +1,4 @@
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::sponge::{FINAL_ROUNDS, diffuse_state};
 use crate::{CnnSponge, CoreError, DEFAULT_RECIPE, MapRegistry};
@@ -184,7 +184,7 @@ pub fn cnn_kdf_memhard(
 
     let block_count = (params.m_cost_kib as usize) * BLOCKS_PER_KIB;
     let index_mask = block_count - 1;
-    let mut arena: Vec<[u64; 8]> = vec![[0u64; 8]; block_count];
+    let mut arena: Zeroizing<Vec<[u64; 8]>> = Zeroizing::new(vec![[0u64; 8]; block_count]);
 
     let (mut sponge, seed_block) = squeeze_block_64(sponge);
     arena[0] = *seed_block;
@@ -223,10 +223,8 @@ pub fn cnn_kdf_memhard(
 
     let final_block_bytes = block_to_bytes_64(&arena[block_count - 1]);
 
-    // FP bend: explicit in-place zeroization of the entire memory-hard arena before returning.
-    for block in &mut arena {
-        block.zeroize();
-    }
+    // Explicit drop guarantees zeroization of the entire memory-hard arena on normal or unwind exit.
+    drop(arena);
 
     let (_, out) = sponge
         .absorb(&*final_block_bytes)

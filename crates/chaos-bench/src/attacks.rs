@@ -1848,37 +1848,38 @@ pub fn attack_shielded_resilience_and_ct_gate(samples: usize) -> ShieldAuditRepo
                             *last ^= 0x01;
                         }
 
-                        // Measure forged outer-tag rejection (Poly1305 only, no CNN-v2).
-                        let forged_iters = 16u32;
+                        // Measure forged outer-tag rejection (Poly1305 only, no CNN-v2),
+                        // pre-cloning sessions outside the timed window.
+                        let forged_iters = 16usize;
+                        let forged_sessions: Vec<_> =
+                            (0..forged_iters).map(|_| base_sess.clone()).collect();
                         let mut all_auth_failed = true;
                         let t_forged = Instant::now();
-                        for _ in 0..forged_iters {
-                            let res = base_sess
-                                .clone()
-                                .open_chunk(0, true, black_box(&forged_frame));
+                        for sess in forged_sessions {
+                            let res = sess.open_chunk(0, true, black_box(&forged_frame));
                             if !matches!(res, Err(ShieldError::AuthFailed)) {
                                 all_auth_failed = false;
                             }
                             let _ = black_box(res);
                         }
                         let forged_us =
-                            t_forged.elapsed().as_secs_f64() * 1_000_000.0 / f64::from(forged_iters);
+                            t_forged.elapsed().as_secs_f64() * 1_000_000.0 / (forged_iters as f64);
 
                         // Measure full valid 64 KiB Cascade decrypt (Poly1305 + CNN-v2).
-                        let valid_iters = 1u32;
+                        let valid_iters = 1usize;
+                        let valid_sessions: Vec<_> =
+                            (0..valid_iters).map(|_| base_sess.clone()).collect();
                         let mut all_valid_ok = true;
                         let t_valid = Instant::now();
-                        for _ in 0..valid_iters {
-                            let res = base_sess
-                                .clone()
-                                .open_chunk(0, true, black_box(&valid_frame));
+                        for sess in valid_sessions {
+                            let res = sess.open_chunk(0, true, black_box(&valid_frame));
                             if !matches!(res, Ok((_, ref pt)) if pt.len() == big_plain.len()) {
                                 all_valid_ok = false;
                             }
                             let _ = black_box(res);
                         }
                         let valid_us =
-                            t_valid.elapsed().as_secs_f64() * 1_000_000.0 / f64::from(valid_iters);
+                            t_valid.elapsed().as_secs_f64() * 1_000_000.0 / (valid_iters as f64);
 
                         (
                             forged_us,
@@ -1910,46 +1911,36 @@ pub fn attack_shielded_resilience_and_ct_gate(samples: usize) -> ShieldAuditRepo
             let mut sparse_ns = Vec::with_capacity(n_samples);
             let mut dense_ns = Vec::with_capacity(n_samples);
 
-            // FP bend: interleaved alternating timing measurement loop canceling drift and order bias.
+            // FP bend: interleaved alternating timing measurement loop canceling drift and order
+            // bias, with session batches pre-cloned outside Instant::now() to exclude allocator
+            // overhead from the constant-time Poly1305 gate check.
             for i in 0..n_samples {
                 if (i & 1) == 0 {
+                    let sparse_batch: [_; CT_BATCH] = core::array::from_fn(|_| base_sess.clone());
                     let t0 = Instant::now();
-                    for _ in 0..CT_BATCH {
-                        let _ = black_box(
-                            base_sess
-                                .clone()
-                                .open_chunk(0, true, black_box(&sparse_forged)),
-                        );
+                    for sess in sparse_batch {
+                        let _ = black_box(sess.open_chunk(0, true, black_box(&sparse_forged)));
                     }
                     sparse_ns.push(t0.elapsed().as_nanos() as f64 / (CT_BATCH as f64));
 
+                    let dense_batch: [_; CT_BATCH] = core::array::from_fn(|_| base_sess.clone());
                     let t1 = Instant::now();
-                    for _ in 0..CT_BATCH {
-                        let _ = black_box(
-                            base_sess
-                                .clone()
-                                .open_chunk(0, true, black_box(&dense_forged)),
-                        );
+                    for sess in dense_batch {
+                        let _ = black_box(sess.open_chunk(0, true, black_box(&dense_forged)));
                     }
                     dense_ns.push(t1.elapsed().as_nanos() as f64 / (CT_BATCH as f64));
                 } else {
+                    let dense_batch: [_; CT_BATCH] = core::array::from_fn(|_| base_sess.clone());
                     let t1 = Instant::now();
-                    for _ in 0..CT_BATCH {
-                        let _ = black_box(
-                            base_sess
-                                .clone()
-                                .open_chunk(0, true, black_box(&dense_forged)),
-                        );
+                    for sess in dense_batch {
+                        let _ = black_box(sess.open_chunk(0, true, black_box(&dense_forged)));
                     }
                     dense_ns.push(t1.elapsed().as_nanos() as f64 / (CT_BATCH as f64));
 
+                    let sparse_batch: [_; CT_BATCH] = core::array::from_fn(|_| base_sess.clone());
                     let t0 = Instant::now();
-                    for _ in 0..CT_BATCH {
-                        let _ = black_box(
-                            base_sess
-                                .clone()
-                                .open_chunk(0, true, black_box(&sparse_forged)),
-                        );
+                    for sess in sparse_batch {
+                        let _ = black_box(sess.open_chunk(0, true, black_box(&sparse_forged)));
                     }
                     sparse_ns.push(t0.elapsed().as_nanos() as f64 / (CT_BATCH as f64));
                 }

@@ -7,7 +7,7 @@ use chaos_kem::{
 use fips203::ml_kem_768;
 use fips203::traits::{Decaps, Encaps, KeyGen, SerDes};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use crate::error::ShieldError;
 use crate::kdf::{blake3_derive_inputs, xor_32};
@@ -108,7 +108,7 @@ impl QuadSecretKey {
         lattes_pk_arr.copy_from_slice(&bytes[offset..offset + LATTES_ELEM_LEN]);
         offset += LATTES_ELEM_LEN;
 
-        let mut lwe_sk_arr = [0u8; LWE_SK_LEN];
+        let mut lwe_sk_arr = Zeroizing::new([0u8; LWE_SK_LEN]);
         lwe_sk_arr.copy_from_slice(&bytes[offset..offset + LWE_SK_LEN]);
 
         // Validate ML-KEM-768 decapsulation key structure and embedded encapsulation key.
@@ -121,15 +121,10 @@ impl QuadSecretKey {
         let _ek = ml_kem_768::EncapsKey::try_from_bytes(mlkem_ek_arr)
             .map_err(|_| ShieldError::InvalidSecretKey)?;
 
-        // Validate CnnLwe-768 secret key.
-        let cnnlwe_sk = match LweSecretKey::from_bytes(lwe_sk_arr) {
-            Ok(sk) => Box::new(sk),
-            Err(_) => {
-                lwe_sk_arr.zeroize();
-                return Err(ShieldError::InvalidSecretKey);
-            }
-        };
-        lwe_sk_arr.zeroize();
+        // Validate CnnLwe-768 secret key (`lwe_sk_arr` zeroizes automatically on drop).
+        let cnnlwe_sk = Box::new(
+            LweSecretKey::from_bytes(*lwe_sk_arr).map_err(|_| ShieldError::InvalidSecretKey)?,
+        );
 
         let x25519_sk = X25519StaticSecret::from(*x25519_sk_arr);
         let derived_x25519_pk = X25519PublicKey::from(&x25519_sk).to_bytes();

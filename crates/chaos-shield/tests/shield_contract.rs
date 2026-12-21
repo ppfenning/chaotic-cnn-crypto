@@ -461,6 +461,20 @@ fn shielded_pem_armor_roundtrip_and_wrong_passphrase_rejection() {
     let _ = QuadPublicKey(Box::new([0u8; QUAD_PK_LEN]));
 }
 
+#[test]
+fn quad_secret_key_from_bytes_rejects_corrupted_mlkem_before_lwe_parse() {
+    let (_pk, sk) = quad_keygen_from_seed(&[0xC3u8; 64]);
+    let mut raw = sk.to_bytes();
+    // Corrupt embedded ML-KEM-768 encapsulation key coefficient bytes (offset 64 + 1152..1154)
+    // so ML-KEM validation fails early while valid CnnLwe secret-key bytes follow in the buffer.
+    raw[64 + 1152] = 0xFF;
+    raw[64 + 1153] = 0xFF;
+    assert_eq!(
+        QuadSecretKey::from_bytes(&raw).err(),
+        Some(ShieldError::InvalidSecretKey)
+    );
+}
+
 fn unsafe_free_flip_b64_char(s: &str, byte_idx: usize) -> String {
     let mut out = s.as_bytes().to_vec();
     out[byte_idx] = if out[byte_idx] == b'A' { b'B' } else { b'A' };
