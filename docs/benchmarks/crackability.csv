@@ -21,7 +21,7 @@ attack_8_lwe,fo_implicit_reject_verified,true,PASS
 attack_9_shield,quad_rail_resilience_verified,true,PASS
 attack_9_shield,quad_min_rail_avalanche,0.495789,INFO
 attack_9_shield,outer_rejects_before_inner_cnn,true,PASS
-attack_9_shield,outer_forgery_welch_t,-1.7951,PASS
+attack_9_shield,outer_forgery_welch_t,-1.8156,PASS
 attack_9_shield,dual_kdf_resilience_verified,true,PASS
 kdf_memhard,Argon2id_1MiB_t2_ms,0.536,BENCH
 kdf_memhard,cnn_kdf_memhard_1MiB_t2_ms,1.052,BENCH
