@@ -46,7 +46,13 @@ impl LattesSecretKey {
         &self.0
     }
 
-    pub(crate) fn from_bytes(bytes: [u8; LATTES_ELEM_LEN]) -> Self {
+    /// Return the 32-byte big-endian secret scalar bytes.
+    pub fn to_bytes(&self) -> [u8; LATTES_ELEM_LEN] {
+        self.0
+    }
+
+    /// Reconstruct a `LattesSecretKey` from its 32-byte big-endian scalar representation.
+    pub fn from_bytes(bytes: [u8; LATTES_ELEM_LEN]) -> Self {
         Self(bytes)
     }
 }

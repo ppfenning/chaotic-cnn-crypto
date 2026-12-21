@@ -1,0 +1,468 @@
+use chaos_core::{DEFAULT_RECIPE, FAST_RECIPE, MapRegistry, MemHardParams, cnn_kdf};
+use chaos_shield::{
+    CASCADE_EXTRA_LEN, FAST_CHACHA_TAG_LEN, QUAD_CAPSULE_LEN, QUAD_PK_LEN, QUAD_SK_LEN,
+    QuadPublicKey, QuadSecretKey, ShieldAeadSession, ShieldError, ShieldStreamProfile,
+    argon2id_only_kdf, combine_quad_shared_secrets, decode_encrypted_quad_secret_key,
+    decode_quad_public_key, decode_quad_secret_key, encode_encrypted_quad_secret_key,
+    encode_quad_public_key, encode_quad_secret_key, is_encrypted_quad_secret_key_pem,
+    is_quad_public_key_pem, is_quad_secret_key_pem, quad_decaps, quad_encaps_with_seed,
+    quad_keygen_from_seed, shield_kdf_passphrase, shield_kdf_split_prf, shield_open_payload,
+    shield_seal_payload,
+};
+use zeroize::ZeroizeOnDrop;
+
+fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+fn hamming_distance(a: &[u8; 32], b: &[u8; 32]) -> u32 {
+    a.iter()
+        .zip(b.iter())
+        .map(|(&x, &y)| (x ^ y).count_ones())
+        .sum()
+}
+
+#[test]
+fn secret_types_implement_zeroize_on_drop() {
+    assert_zeroize_on_drop::<QuadSecretKey>();
+    assert_zeroize_on_drop::<ShieldAeadSession>();
+}
+
+#[test]
+fn quad_kem_roundtrip_and_determinism() {
+    let seed = [0x42u8; 64];
+    let eph = [0x99u8; 64];
+
+    let (pk1, sk1) = quad_keygen_from_seed(&seed);
+    let (pk2, _sk2) = quad_keygen_from_seed(&seed);
+    assert_eq!(pk1, pk2);
+    assert_eq!(pk1.0.len(), QUAD_PK_LEN);
+
+    let (cap1, ss_enc1) = quad_encaps_with_seed(&pk1, &eph).expect("encaps must succeed");
+    let (cap2, ss_enc2) = quad_encaps_with_seed(&pk1, &eph).expect("encaps must be deterministic");
+    assert_eq!(cap1.len(), QUAD_CAPSULE_LEN);
+    assert_eq!(cap1, cap2);
+    assert_eq!(ss_enc1, ss_enc2);
+
+    let ss_dec = quad_decaps(&sk1, &cap1).expect("decaps must succeed");
+    assert_eq!(ss_enc1, ss_dec);
+
+    // QuadSecretKey serialization round-trip
+    let sk_bytes = sk1.to_bytes();
+    assert_eq!(sk_bytes.len(), QUAD_SK_LEN);
+    let sk_restored = QuadSecretKey::from_bytes(&sk_bytes).expect("sk round-trip must succeed");
+    let ss_dec_restored = quad_decaps(&sk_restored, &cap1).expect("restored decaps must succeed");
+    assert_eq!(ss_enc1, ss_dec_restored);
+}
+
+#[test]
+fn quad_kem_tamper_sensitivity_on_all_four_rails() {
+    let seed = [0x11u8; 64];
+    let eph = [0x22u8; 64];
+    let (pk, sk) = quad_keygen_from_seed(&seed);
+    let (capsule, ss_good) = quad_encaps_with_seed(&pk, &eph).expect("encaps must succeed");
+
+    // Rail 1: X25519 (0..32)
+    // Rail 2: ML-KEM-768 (32..1120)
+    // Rail 3: LattesFp-256 (1120..1152)
+    // Rail 4: CnnLwe-768 (1152..2688)
+    let rail_offsets = [0usize, 32usize, 1120usize, 1152usize];
+    for offset in rail_offsets {
+        let mut tampered = capsule;
+        tampered[offset] ^= 0x01;
+        match quad_decaps(&sk, &tampered) {
+            Ok(ss_bad) => assert_ne!(
+                ss_bad, ss_good,
+                "tampering capsule at offset {offset} must change shared secret"
+            ),
+            Err(ShieldError::InvalidCapsule) => {}
+            Err(other) => panic!("unexpected error for offset {offset}: {other}"),
+        }
+    }
+}
+
+#[test]
+fn quad_kem_rejects_low_order_x25519_and_malformed_rail_public_keys() {
+    let seed = [0x33u8; 64];
+    let eph = [0x44u8; 64];
+    let (pk, sk) = quad_keygen_from_seed(&seed);
+    let (capsule, _) = quad_encaps_with_seed(&pk, &eph).expect("encaps must succeed");
+
+    // Low-order X25519 public key (all zeros and canonical order-8 point)
+    let low_order_points: [[u8; 32]; 2] = [
+        [0u8; 32],
+        [
+            0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f,
+            0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16,
+            0x5f, 0x49, 0xb8, 0x00,
+        ],
+    ];
+    for pt in low_order_points {
+        let mut bad_pk = pk.clone();
+        bad_pk.0[0..32].copy_from_slice(&pt);
+        assert_eq!(
+            quad_encaps_with_seed(&bad_pk, &eph),
+            Err(ShieldError::InvalidPublicKey)
+        );
+
+        let mut bad_cap = capsule;
+        bad_cap[0..32].copy_from_slice(&pt);
+        assert_eq!(quad_decaps(&sk, &bad_cap), Err(ShieldError::InvalidCapsule));
+    }
+
+    // ML-KEM-768 PK with 12-bit coefficient >= 3329 (0xFFF = 4095)
+    let mut bad_mlkem_pk = pk.clone();
+    bad_mlkem_pk.0[32] = 0xFF;
+    bad_mlkem_pk.0[33] = 0xFF;
+    assert_eq!(
+        quad_encaps_with_seed(&bad_mlkem_pk, &eph),
+        Err(ShieldError::InvalidPublicKey)
+    );
+
+    // LattesFp PK outside [2, p2 - 2] (all zeros)
+    let mut bad_lattes_pk = pk.clone();
+    bad_lattes_pk.0[1216..1248].fill(0);
+    assert_eq!(
+        quad_encaps_with_seed(&bad_lattes_pk, &eph),
+        Err(ShieldError::InvalidPublicKey)
+    );
+
+    // CnnLwe-768 PK with 12-bit coefficient >= 3329 in t (offset 1248 + 32)
+    let mut bad_lwe_pk = pk.clone();
+    bad_lwe_pk.0[1248 + 32] = 0xFF;
+    bad_lwe_pk.0[1248 + 33] = 0xFF;
+    assert_eq!(
+        quad_encaps_with_seed(&bad_lwe_pk, &eph),
+        Err(ShieldError::InvalidPublicKey)
+    );
+}
+
+#[test]
+fn quad_kem_combiner_resilient_under_three_of_four_rail_compromise() {
+    let pk_bytes = [0xAAu8; 64];
+    let cap_bytes = [0xBBu8; 64];
+    let zero = [0u8; 32];
+
+    for surviving_rail in 0..4usize {
+        let mut total_bits = 0u64;
+        let trials = 64usize;
+        for t in 0..trials {
+            let mut s1 = [0u8; 32];
+            s1[0] = t as u8;
+            s1[15] = (t.wrapping_mul(37)) as u8;
+            let mut s2 = s1;
+            s2[t % 32] ^= 1u8 << (t % 8);
+
+            let (o1, o2) = match surviving_rail {
+                0 => (
+                    combine_quad_shared_secrets(&s1, &zero, &zero, &zero, &pk_bytes, &cap_bytes),
+                    combine_quad_shared_secrets(&s2, &zero, &zero, &zero, &pk_bytes, &cap_bytes),
+                ),
+                1 => (
+                    combine_quad_shared_secrets(&zero, &s1, &zero, &zero, &pk_bytes, &cap_bytes),
+                    combine_quad_shared_secrets(&zero, &s2, &zero, &zero, &pk_bytes, &cap_bytes),
+                ),
+                2 => (
+                    combine_quad_shared_secrets(&zero, &zero, &s1, &zero, &pk_bytes, &cap_bytes),
+                    combine_quad_shared_secrets(&zero, &zero, &s2, &zero, &pk_bytes, &cap_bytes),
+                ),
+                _ => (
+                    combine_quad_shared_secrets(&zero, &zero, &zero, &s1, &pk_bytes, &cap_bytes),
+                    combine_quad_shared_secrets(&zero, &zero, &zero, &s2, &pk_bytes, &cap_bytes),
+                ),
+            };
+            assert_ne!(o1, o2);
+            total_bits += u64::from(hamming_distance(&o1, &o2));
+        }
+        let avg_ratio = (total_bits as f64) / ((trials * 256) as f64);
+        assert!(
+            (0.42..=0.58).contains(&avg_ratio),
+            "surviving rail {surviving_rail} avalanche ratio out of range: {avg_ratio}"
+        );
+    }
+}
+
+#[test]
+fn cascade_and_fast_chacha_roundtrip_over_192_kib_and_tamper_rejection() {
+    let key = [0x5Au8; 32];
+    let nonce = [0xA5u8; 24];
+    let aad = b"ergodic-v3-contract-aad";
+    let registry = MapRegistry::default();
+    let payload: Vec<u8> = (0usize..(200 * 1024 + 137))
+        .map(|i| (i.wrapping_mul(31) ^ (i >> 5)) as u8)
+        .collect();
+
+    for (profile, recipe) in [
+        (ShieldStreamProfile::Cascade, DEFAULT_RECIPE.as_slice()),
+        (ShieldStreamProfile::Cascade, FAST_RECIPE.as_slice()),
+        (ShieldStreamProfile::FastChaCha, DEFAULT_RECIPE.as_slice()),
+    ] {
+        // Multi-chunk >192 KiB round-trip
+        let sealed = shield_seal_payload(profile, &key, &nonce, aad, recipe, &registry, &payload)
+            .expect("seal payload must succeed");
+        let opened = shield_open_payload(profile, &key, &nonce, aad, recipe, &registry, &sealed)
+            .expect("open payload must succeed");
+        assert_eq!(opened, payload);
+
+        // Empty payload round-trip
+        let sealed_empty = shield_seal_payload(profile, &key, &nonce, aad, recipe, &registry, &[])
+            .expect("empty seal must succeed");
+        let opened_empty =
+            shield_open_payload(profile, &key, &nonce, aad, recipe, &registry, &sealed_empty)
+                .expect("empty open must succeed");
+        assert!(opened_empty.is_empty());
+
+        // Wrong AAD fails
+        assert_eq!(
+            shield_open_payload(profile, &key, &nonce, b"wrong-aad", recipe, &registry, &sealed),
+            Err(ShieldError::AuthFailed)
+        );
+
+        // Tampered outer Poly1305 tag (last byte of first frame) fails
+        let mut tampered_tag = sealed.clone();
+        let last_idx = tampered_tag.len() - 1;
+        tampered_tag[last_idx] ^= 0x01;
+        assert_eq!(
+            shield_open_payload(profile, &key, &nonce, aad, recipe, &registry, &tampered_tag),
+            Err(ShieldError::AuthFailed)
+        );
+
+        // Truncated stream fails
+        let truncated = &sealed[..sealed.len() - 1];
+        assert_eq!(
+            shield_open_payload(profile, &key, &nonce, aad, recipe, &registry, truncated),
+            Err(ShieldError::TruncatedStream)
+        );
+
+        // Trailing bytes fail
+        let mut with_trailing = sealed.clone();
+        with_trailing.push(0x00);
+        assert_eq!(
+            shield_open_payload(profile, &key, &nonce, aad, recipe, &registry, &with_trailing),
+            Err(ShieldError::TrailingBytes)
+        );
+    }
+}
+
+#[test]
+fn cascade_session_outer_poly1305_gate_and_lengths() {
+    let key = [0x77u8; 32];
+    let nonce = [0x88u8; 24];
+    let aad = b"session-aad";
+    let registry = MapRegistry::default();
+    let msg = b"hello shielded ergodic world!";
+
+    let enc_cascade = ShieldAeadSession::new(
+        ShieldStreamProfile::Cascade,
+        &key,
+        &nonce,
+        aad,
+        &FAST_RECIPE,
+        &registry,
+    )
+    .expect("session init");
+    let (_, body_cascade) = enc_cascade.seal_chunk(0, true, msg).expect("seal chunk");
+    assert_eq!(body_cascade.len(), msg.len() + CASCADE_EXTRA_LEN);
+
+    let enc_fast = ShieldAeadSession::new(
+        ShieldStreamProfile::FastChaCha,
+        &key,
+        &nonce,
+        aad,
+        &FAST_RECIPE,
+        &registry,
+    )
+    .expect("fast session init");
+    let (_, body_fast) = enc_fast.seal_chunk(0, true, msg).expect("fast seal chunk");
+    assert_eq!(body_fast.len(), msg.len() + FAST_CHACHA_TAG_LEN);
+
+    // Forged outer Poly1305 tag in Cascade rejects with AuthFailed
+    let mut forged = body_cascade.clone();
+    let last = forged.len() - 1;
+    forged[last] ^= 0x80;
+    let dec_cascade = ShieldAeadSession::new(
+        ShieldStreamProfile::Cascade,
+        &key,
+        &nonce,
+        aad,
+        &FAST_RECIPE,
+        &registry,
+    )
+    .expect("dec session init");
+    assert_eq!(
+        dec_cascade.open_chunk(0, true, &forged).err(),
+        Some(ShieldError::AuthFailed)
+    );
+
+    // Wrong chunk_index or is_final rejects with AuthFailed
+    let dec_wrong_idx = ShieldAeadSession::new(
+        ShieldStreamProfile::Cascade,
+        &key,
+        &nonce,
+        aad,
+        &FAST_RECIPE,
+        &registry,
+    )
+    .expect("dec session init");
+    assert_eq!(
+        dec_wrong_idx.open_chunk(1, true, &body_cascade).err(),
+        Some(ShieldError::AuthFailed)
+    );
+}
+
+#[test]
+fn dual_kdf_determinism_sensitivity_params_and_half_collapse() {
+    let salt1 = [0x12u8; 32];
+    let salt2 = [0x13u8; 32];
+    let params = MemHardParams::MIN_TEST;
+
+    // Determinism & sensitivity
+    let k1 = shield_kdf_passphrase(b"correct horse battery staple", &salt1, params)
+        .expect("kdf must succeed");
+    let k1_again = shield_kdf_passphrase(b"correct horse battery staple", &salt1, params)
+        .expect("kdf must be deterministic");
+    assert_eq!(*k1, *k1_again);
+
+    let k_diff_pass = shield_kdf_passphrase(b"correct horse battery staplf", &salt1, params)
+        .expect("kdf must succeed");
+    assert_ne!(*k1, *k_diff_pass);
+
+    let k_diff_salt = shield_kdf_passphrase(b"correct horse battery staple", &salt2, params)
+        .expect("kdf must succeed");
+    assert_ne!(*k1, *k_diff_salt);
+
+    let k_argon = argon2id_only_kdf(b"correct horse battery staple", &salt1, params)
+        .expect("argon2id_only_kdf must succeed");
+    assert_ne!(*k1, *k_argon);
+
+    // Invalid params rejected
+    for bad in [
+        MemHardParams {
+            m_cost_kib: 32,
+            t_cost: 1,
+        },
+        MemHardParams {
+            m_cost_kib: 100,
+            t_cost: 1,
+        },
+        MemHardParams {
+            m_cost_kib: 64,
+            t_cost: 0,
+        },
+        MemHardParams {
+            m_cost_kib: 64,
+            t_cost: 17,
+        },
+    ] {
+        assert_eq!(
+            shield_kdf_passphrase(b"pw", &salt1, bad),
+            Err(ShieldError::InvalidKdfParams)
+        );
+        assert_eq!(
+            argon2id_only_kdf(b"pw", &salt1, bad),
+            Err(ShieldError::InvalidKdfParams)
+        );
+    }
+
+    // Half-collapse independence via shield_kdf_split_prf
+    let mut std_bits = 0u64;
+    let mut chaos_bits = 0u64;
+    let trials = 32usize;
+    for t in 0..trials {
+        let mut a = [0u8; 32];
+        a[0] = t as u8;
+        let mut b = a;
+        b[t % 32] ^= 1u8 << (t % 8);
+        let fixed = [0u8; 32];
+
+        // Chaos half collapsed to constant; std half varies
+        let s1 = shield_kdf_split_prf("ergodic-v3-half-test", &[&a, &salt1], &[&fixed, &salt1]);
+        let s2 = shield_kdf_split_prf("ergodic-v3-half-test", &[&b, &salt1], &[&fixed, &salt1]);
+        assert_ne!(s1, s2);
+        std_bits += u64::from(hamming_distance(&s1, &s2));
+
+        // Std half collapsed to constant; chaos half varies
+        let c1 = shield_kdf_split_prf("ergodic-v3-half-test", &[&fixed, &salt1], &[&a, &salt1]);
+        let c2 = shield_kdf_split_prf("ergodic-v3-half-test", &[&fixed, &salt1], &[&b, &salt1]);
+        assert_ne!(c1, c2);
+        chaos_bits += u64::from(hamming_distance(&c1, &c2));
+    }
+    let std_ratio = (std_bits as f64) / ((trials * 256) as f64);
+    let chaos_ratio = (chaos_bits as f64) / ((trials * 256) as f64);
+    assert!((0.40..=0.60).contains(&std_ratio));
+    assert!((0.40..=0.60).contains(&chaos_ratio));
+
+    // Also verify cnn_kdf is independent from blake3 half
+    let split = shield_kdf_split_prf("ergodic-v3-split", &[b"std"], &[b"chaos"]);
+    let chaos_only = cnn_kdf(b"ergodic-v3-split", &[b"chaos"]);
+    assert_ne!(split, chaos_only);
+}
+
+#[test]
+fn shielded_pem_armor_roundtrip_and_wrong_passphrase_rejection() {
+    let seed = [0xABu8; 64];
+    let eph = [0xCDu8; 64];
+    let (pk, sk) = quad_keygen_from_seed(&seed);
+
+    let pk_pem = encode_quad_public_key(&pk);
+    assert!(is_quad_public_key_pem(&pk_pem));
+    assert!(!is_quad_secret_key_pem(&pk_pem));
+    assert!(!is_encrypted_quad_secret_key_pem(&pk_pem));
+    let pk_dec = decode_quad_public_key(&pk_pem).expect("decode quad pk");
+    assert_eq!(pk_dec, pk);
+
+    let sk_pem = encode_quad_secret_key(&sk);
+    assert!(is_quad_secret_key_pem(&sk_pem));
+    assert!(!is_quad_public_key_pem(&sk_pem));
+    assert!(!is_encrypted_quad_secret_key_pem(&sk_pem));
+    let sk_dec = decode_quad_secret_key(&sk_pem).expect("decode quad sk");
+
+    let (cap, ss_enc) = quad_encaps_with_seed(&pk_dec, &eph).expect("encaps");
+    let ss_dec = quad_decaps(&sk_dec, &cap).expect("decaps");
+    assert_eq!(ss_enc, ss_dec);
+
+    // Encrypted secret key PEM round-trip
+    let salt = [0x55u8; 32];
+    let nonce = [0x66u8; 24];
+    let enc_pem = encode_encrypted_quad_secret_key(
+        &sk,
+        b"ultra-strong-passphrase",
+        &salt,
+        &nonce,
+        MemHardParams::MIN_TEST,
+    )
+    .expect("encode encrypted quad sk");
+    assert!(is_encrypted_quad_secret_key_pem(&enc_pem));
+    assert!(!is_quad_secret_key_pem(&enc_pem));
+    assert!(!is_quad_public_key_pem(&enc_pem));
+
+    let sk_unlocked = decode_encrypted_quad_secret_key(&enc_pem, b"ultra-strong-passphrase")
+        .expect("decode encrypted quad sk");
+    let ss_unlocked = quad_decaps(&sk_unlocked, &cap).expect("decaps unlocked");
+    assert_eq!(ss_enc, ss_unlocked);
+
+    // Wrong passphrase rejected
+    assert_eq!(
+        decode_encrypted_quad_secret_key(&enc_pem, b"wrong-passphrase").err(),
+        Some(ShieldError::DecryptionFailed)
+    );
+
+    // Checksum corruption rejected
+    let mut corrupted = pk_pem.clone();
+    let idx = corrupted.find('\n').expect("pem newline") + 1;
+    let bytes = unsafe_free_flip_b64_char(&corrupted, idx);
+    corrupted = bytes;
+    assert_eq!(
+        decode_quad_public_key(&corrupted),
+        Err(ShieldError::ChecksumMismatch)
+    );
+
+    // Wrong PEM type rejected
+    assert!(decode_quad_public_key(&sk_pem).is_err());
+    assert!(decode_quad_secret_key(&pk_pem).is_err());
+    let _ = QuadPublicKey(Box::new([0u8; QUAD_PK_LEN]));
+}
+
+fn unsafe_free_flip_b64_char(s: &str, byte_idx: usize) -> String {
+    let mut out = s.as_bytes().to_vec();
+    out[byte_idx] = if out[byte_idx] == b'A' { b'B' } else { b'A' };
+    String::from_utf8(out).expect("valid utf8")
+}

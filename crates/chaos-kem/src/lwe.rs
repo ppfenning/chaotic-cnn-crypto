@@ -62,9 +62,11 @@ impl LweSecretKey {
         &self.pk
     }
 
-    pub(crate) fn to_bytes(&self) -> Zeroizing<[u8; LWE_SK_LEN]> {
-        // FP bend: localized fixed-size serialization buffer wrapped in Zeroizing.
-        let mut out = Zeroizing::new([0u8; LWE_SK_LEN]);
+    /// Serialize this `CnnLwe-768` secret key into its canonical 2400-byte layout
+    /// (`s || pk || pk_hash || z_reject`).
+    pub fn to_bytes(&self) -> [u8; LWE_SK_LEN] {
+        // FP bend: localized fixed-size serialization buffer.
+        let mut out = [0u8; LWE_SK_LEN];
         let mut offset = 0usize;
         out[offset..offset + LWE_POLY_VEC_LEN].copy_from_slice(&self.s_bytes);
         offset += LWE_POLY_VEC_LEN;
@@ -76,7 +78,8 @@ impl LweSecretKey {
         out
     }
 
-    pub(crate) fn from_bytes(bytes: &[u8; LWE_SK_LEN]) -> Self {
+    /// Deserialize and validate a `CnnLwe-768` secret key from its canonical 2400-byte layout.
+    pub fn from_bytes(mut bytes: [u8; LWE_SK_LEN]) -> Result<Self, KemError> {
         let mut s_bytes = [0u8; LWE_POLY_VEC_LEN];
         let mut pk = [0u8; LWE_PK_LEN];
         let mut pk_hash = [0u8; 32];
@@ -90,13 +93,29 @@ impl LweSecretKey {
         pk_hash.copy_from_slice(&bytes[offset..offset + 32]);
         offset += 32;
         z_reject.copy_from_slice(&bytes[offset..offset + 32]);
+        bytes.zeroize();
 
-        Self {
+        if decode_poly_vec_12_checked(&s_bytes).is_err()
+            || decode_poly_vec_12_checked(&pk[32..]).is_err()
+        {
+            s_bytes.zeroize();
+            z_reject.zeroize();
+            return Err(KemError::InvalidKeyFormat);
+        }
+
+        let expected_hash = cnn_kdf(LWE_PK_HASH_CTX, &[&pk]);
+        if !bool::from(pk_hash.ct_eq(&expected_hash)) {
+            s_bytes.zeroize();
+            z_reject.zeroize();
+            return Err(KemError::InvalidKeyFormat);
+        }
+
+        Ok(Self {
             s_bytes,
             pk,
             pk_hash,
             z_reject,
-        }
+        })
     }
 }
 
