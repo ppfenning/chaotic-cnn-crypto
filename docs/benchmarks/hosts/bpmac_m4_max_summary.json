@@ -1,0 +1,969 @@
+{
+  "asymmetric": [
+    {
+      "algorithm": "ChebyshevFp",
+      "keygen_ms": 33.48980566666667,
+      "encaps_ms": 57.244791666666664,
+      "decaps_ms": 37.98084733333333,
+      "public_key_bytes": 384,
+      "capsule_bytes": 384
+    },
+    {
+      "algorithm": "LattesFp",
+      "keygen_ms": 0.14367290000000002,
+      "encaps_ms": 0.2921333,
+      "decaps_ms": 0.14962084999999997,
+      "public_key_bytes": 32,
+      "capsule_bytes": 32
+    },
+    {
+      "algorithm": "HybridChaos",
+      "keygen_ms": 19.543513666666666,
+      "encaps_ms": 57.64694433333333,
+      "decaps_ms": 38.82320833333333,
+      "public_key_bytes": 416,
+      "capsule_bytes": 416
+    },
+    {
+      "algorithm": "CnnLwe",
+      "keygen_ms": 0.9352750000000001,
+      "encaps_ms": 0.9663166000000001,
+      "decaps_ms": 1.0454084,
+      "public_key_bytes": 1184,
+      "capsule_bytes": 1536
+    },
+    {
+      "algorithm": "PqHybridChaos",
+      "keygen_ms": 20.357847333333336,
+      "encaps_ms": 58.66945833333333,
+      "decaps_ms": 39.47325,
+      "public_key_bytes": 1600,
+      "capsule_bytes": 1952
+    },
+    {
+      "algorithm": "ML-KEM-768",
+      "keygen_ms": 0.01992084,
+      "encaps_ms": 0.021336660000000004,
+      "decaps_ms": 0.026062500000000002,
+      "public_key_bytes": 1184,
+      "capsule_bytes": 1088
+    },
+    {
+      "algorithm": "Shielded-Quad-KEM",
+      "keygen_ms": 1.144725,
+      "encaps_ms": 1.7005332000000002,
+      "decaps_ms": 1.5874418000000001,
+      "public_key_bytes": 2432,
+      "capsule_bytes": 2688
+    },
+    {
+      "algorithm": "ECC-P256",
+      "keygen_ms": 0.07530205,
+      "encaps_ms": 0.14955415,
+      "decaps_ms": 0.07466249999999999,
+      "public_key_bytes": 33,
+      "capsule_bytes": 33
+    },
+    {
+      "algorithm": "ECC-X25519",
+      "keygen_ms": 0.00726916,
+      "encaps_ms": 0.02545248,
+      "decaps_ms": 0.01818332,
+      "public_key_bytes": 32,
+      "capsule_bytes": 32
+    },
+    {
+      "algorithm": "RSA-2048",
+      "keygen_ms": 96.04091700000001,
+      "encaps_ms": 0.0890084,
+      "decaps_ms": 0.8589584,
+      "public_key_bytes": 256,
+      "capsule_bytes": 256
+    },
+    {
+      "algorithm": "RSA-3072",
+      "keygen_ms": 859.581917,
+      "encaps_ms": 0.18955,
+      "decaps_ms": 2.0691166,
+      "public_key_bytes": 384,
+      "capsule_bytes": 384
+    }
+  ],
+  "throughput": [
+    {
+      "cipher": "CNN-v2-6map",
+      "size_bytes": 1024,
+      "mib_per_sec": 11.737177368468496,
+      "elapsed_ms": 0.0832025
+    },
+    {
+      "cipher": "CNN-v2-2map",
+      "size_bytes": 1024,
+      "mib_per_sec": 31.33690098686469,
+      "elapsed_ms": 0.03116334
+    },
+    {
+      "cipher": "Shield-Cascade-6map",
+      "size_bytes": 1024,
+      "mib_per_sec": 6.757009680760202,
+      "elapsed_ms": 0.14452584
+    },
+    {
+      "cipher": "Shield-Cascade-2map",
+      "size_bytes": 1024,
+      "mib_per_sec": 10.456075195836767,
+      "elapsed_ms": 0.09339665999999999
+    },
+    {
+      "cipher": "Shield-Fast-ChaCha",
+      "size_bytes": 1024,
+      "mib_per_sec": 15.902766627464608,
+      "elapsed_ms": 0.061408340000000006
+    },
+    {
+      "cipher": "AES-256-GCM",
+      "size_bytes": 1024,
+      "mib_per_sec": 197.38504295098537,
+      "elapsed_ms": 0.0049475
+    },
+    {
+      "cipher": "ChaCha20-Poly1305",
+      "size_bytes": 1024,
+      "mib_per_sec": 647.0901031037133,
+      "elapsed_ms": 0.0015091599999999998
+    },
+    {
+      "cipher": "CNN-v2-6map",
+      "size_bytes": 65536,
+      "mib_per_sec": 15.832387654263817,
+      "elapsed_ms": 3.9476042
+    },
+    {
+      "cipher": "CNN-v2-2map",
+      "size_bytes": 65536,
+      "mib_per_sec": 42.06146114920795,
+      "elapsed_ms": 1.4859208000000002
+    },
+    {
+      "cipher": "Shield-Cascade-6map",
+      "size_bytes": 65536,
+      "mib_per_sec": 15.264270187644527,
+      "elapsed_ms": 4.0945292
+    },
+    {
+      "cipher": "Shield-Cascade-2map",
+      "size_bytes": 65536,
+      "mib_per_sec": 38.24335365697327,
+      "elapsed_ms": 1.6342709
+    },
+    {
+      "cipher": "Shield-Fast-ChaCha",
+      "size_bytes": 65536,
+      "mib_per_sec": 423.9443784975411,
+      "elapsed_ms": 0.147425
+    },
+    {
+      "cipher": "AES-256-GCM",
+      "size_bytes": 65536,
+      "mib_per_sec": 212.29013846072326,
+      "elapsed_ms": 0.2944084
+    },
+    {
+      "cipher": "ChaCha20-Poly1305",
+      "size_bytes": 65536,
+      "mib_per_sec": 712.1151871951434,
+      "elapsed_ms": 0.0877667
+    },
+    {
+      "cipher": "CNN-v2-6map",
+      "size_bytes": 1048576,
+      "mib_per_sec": 15.841228687517846,
+      "elapsed_ms": 63.126416500000005
+    },
+    {
+      "cipher": "CNN-v2-2map",
+      "size_bytes": 1048576,
+      "mib_per_sec": 42.047613666525635,
+      "elapsed_ms": 23.7825625
+    },
+    {
+      "cipher": "Shield-Cascade-6map",
+      "size_bytes": 1048576,
+      "mib_per_sec": 15.476067994166636,
+      "elapsed_ms": 64.615896
+    },
+    {
+      "cipher": "Shield-Cascade-2map",
+      "size_bytes": 1048576,
+      "mib_per_sec": 39.360426138015214,
+      "elapsed_ms": 25.406229
+    },
+    {
+      "cipher": "Shield-Fast-ChaCha",
+      "size_bytes": 1048576,
+      "mib_per_sec": 684.0335956260157,
+      "elapsed_ms": 1.4619164999999998
+    },
+    {
+      "cipher": "AES-256-GCM",
+      "size_bytes": 1048576,
+      "mib_per_sec": 212.97365207112085,
+      "elapsed_ms": 4.695416499999999
+    },
+    {
+      "cipher": "ChaCha20-Poly1305",
+      "size_bytes": 1048576,
+      "mib_per_sec": 722.5976518466706,
+      "elapsed_ms": 1.383896
+    },
+    {
+      "cipher": "CNN-v2-6map",
+      "size_bytes": 10485760,
+      "mib_per_sec": 15.755677763699852,
+      "elapsed_ms": 634.691833
+    },
+    {
+      "cipher": "CNN-v2-2map",
+      "size_bytes": 10485760,
+      "mib_per_sec": 41.93074299180044,
+      "elapsed_ms": 238.4885
+    },
+    {
+      "cipher": "Shield-Cascade-6map",
+      "size_bytes": 10485760,
+      "mib_per_sec": 15.490085997983364,
+      "elapsed_ms": 645.574208
+    },
+    {
+      "cipher": "Shield-Cascade-2map",
+      "size_bytes": 10485760,
+      "mib_per_sec": 39.571362996027034,
+      "elapsed_ms": 252.708
+    },
+    {
+      "cipher": "Shield-Fast-ChaCha",
+      "size_bytes": 10485760,
+      "mib_per_sec": 710.0549532829993,
+      "elapsed_ms": 14.083417
+    },
+    {
+      "cipher": "AES-256-GCM",
+      "size_bytes": 10485760,
+      "mib_per_sec": 212.12300359639704,
+      "elapsed_ms": 47.142458999999995
+    },
+    {
+      "cipher": "ChaCha20-Poly1305",
+      "size_bytes": 10485760,
+      "mib_per_sec": 719.2023872916362,
+      "elapsed_ms": 13.904292
+    },
+    {
+      "cipher": "CNN-v2-6map",
+      "size_bytes": 67108864,
+      "mib_per_sec": 15.794462057215153,
+      "elapsed_ms": 4052.0531670000005
+    },
+    {
+      "cipher": "CNN-v2-2map",
+      "size_bytes": 67108864,
+      "mib_per_sec": 41.844310885903724,
+      "elapsed_ms": 1529.4791249999998
+    },
+    {
+      "cipher": "Shield-Cascade-6map",
+      "size_bytes": 67108864,
+      "mib_per_sec": 15.447102504956616,
+      "elapsed_ms": 4143.171833
+    },
+    {
+      "cipher": "Shield-Cascade-2map",
+      "size_bytes": 67108864,
+      "mib_per_sec": 39.48495679227192,
+      "elapsed_ms": 1620.8704579999999
+    },
+    {
+      "cipher": "Shield-Fast-ChaCha",
+      "size_bytes": 67108864,
+      "mib_per_sec": 701.5085656716915,
+      "elapsed_ms": 91.231958
+    },
+    {
+      "cipher": "AES-256-GCM",
+      "size_bytes": 67108864,
+      "mib_per_sec": 211.98098298728405,
+      "elapsed_ms": 301.913875
+    },
+    {
+      "cipher": "ChaCha20-Poly1305",
+      "size_bytes": 67108864,
+      "mib_per_sec": 711.0396832247108,
+      "elapsed_ms": 90.009041
+    }
+  ],
+  "kdf_memhard": [
+    {
+      "algorithm": "Argon2id",
+      "label": "1 MiB",
+      "m_cost_mib": 1,
+      "m_cost_kib": 1024,
+      "t_cost": 2,
+      "elapsed_ms": 0.48038899999999995
+    },
+    {
+      "algorithm": "cnn_kdf_memhard",
+      "label": "1 MiB",
+      "m_cost_mib": 1,
+      "m_cost_kib": 1024,
+      "t_cost": 2,
+      "elapsed_ms": 0.8811249999999999
+    },
+    {
+      "algorithm": "Shield-Dual-KDF",
+      "label": "1 MiB",
+      "m_cost_mib": 1,
+      "m_cost_kib": 1024,
+      "t_cost": 2,
+      "elapsed_ms": 1.4147916666666667
+    },
+    {
+      "algorithm": "Argon2id",
+      "label": "16 MiB",
+      "m_cost_mib": 16,
+      "m_cost_kib": 16384,
+      "t_cost": 2,
+      "elapsed_ms": 8.258041500000001
+    },
+    {
+      "algorithm": "cnn_kdf_memhard",
+      "label": "16 MiB",
+      "m_cost_mib": 16,
+      "m_cost_kib": 16384,
+      "t_cost": 2,
+      "elapsed_ms": 15.6174375
+    },
+    {
+      "algorithm": "Shield-Dual-KDF",
+      "label": "16 MiB",
+      "m_cost_mib": 16,
+      "m_cost_kib": 16384,
+      "t_cost": 2,
+      "elapsed_ms": 23.420625
+    },
+    {
+      "algorithm": "Argon2id",
+      "label": "64 MiB",
+      "m_cost_mib": 64,
+      "m_cost_kib": 65536,
+      "t_cost": 2,
+      "elapsed_ms": 35.380250000000004
+    },
+    {
+      "algorithm": "cnn_kdf_memhard",
+      "label": "64 MiB",
+      "m_cost_mib": 64,
+      "m_cost_kib": 65536,
+      "t_cost": 2,
+      "elapsed_ms": 155.17941699999997
+    },
+    {
+      "algorithm": "Shield-Dual-KDF",
+      "label": "64 MiB",
+      "m_cost_mib": 64,
+      "m_cost_kib": 65536,
+      "t_cost": 2,
+      "elapsed_ms": 197.973084
+    }
+  ],
+  "end_to_end_files": [
+    {
+      "algorithm": "PqHybridChaos + CNN-v2-6map",
+      "size_bytes": 1024,
+      "encrypt_ms": 58.875084,
+      "decrypt_ms": 39.817375000000006,
+      "effective_enc_mib_per_sec": 0.01658702516670719,
+      "kem_share_pct": 99.84826518464075
+    },
+    {
+      "algorithm": "LattesFp + CNN-v2-2map",
+      "size_bytes": 1024,
+      "encrypt_ms": 0.34695800000000004,
+      "decrypt_ms": 0.18100000000000002,
+      "effective_enc_mib_per_sec": 2.81464182984684,
+      "kem_share_pct": 90.94530173680963
+    },
+    {
+      "algorithm": "Shielded-Quad-KEM + Shield-Cascade-2map",
+      "size_bytes": 1024,
+      "encrypt_ms": 1.791458,
+      "decrypt_ms": 1.706708,
+      "effective_enc_mib_per_sec": 0.5451216271885805,
+      "kem_share_pct": 94.51798479227536
+    },
+    {
+      "algorithm": "Shielded-Quad-KEM + Shield-Fast-ChaCha",
+      "size_bytes": 1024,
+      "encrypt_ms": 1.761792,
+      "decrypt_ms": 1.776625,
+      "effective_enc_mib_per_sec": 0.5543006779460912,
+      "kem_share_pct": 96.49737312917756
+    },
+    {
+      "algorithm": "RSA-3072-OAEP + AES-256-GCM",
+      "size_bytes": 1024,
+      "encrypt_ms": 0.206458,
+      "decrypt_ms": 2.0474170000000003,
+      "effective_enc_mib_per_sec": 4.730078272578442,
+      "kem_share_pct": 95.74150674713499
+    },
+    {
+      "algorithm": "ECC-X25519 + ChaCha20-Poly1305",
+      "size_bytes": 1024,
+      "encrypt_ms": 0.030750000000000003,
+      "decrypt_ms": 0.022958,
+      "effective_enc_mib_per_sec": 31.75813008130081,
+      "kem_share_pct": 86.17886178861788
+    },
+    {
+      "algorithm": "PqHybridChaos + CNN-v2-6map",
+      "size_bytes": 65536,
+      "encrypt_ms": 62.423,
+      "decrypt_ms": 43.426209,
+      "effective_enc_mib_per_sec": 1.0012335196962658,
+      "kem_share_pct": 93.69002611217019
+    },
+    {
+      "algorithm": "LattesFp + CNN-v2-2map",
+      "size_bytes": 65536,
+      "encrypt_ms": 1.798667,
+      "decrypt_ms": 1.659167,
+      "effective_enc_mib_per_sec": 34.74795501335155,
+      "kem_share_pct": 17.501405207300742
+    },
+    {
+      "algorithm": "Shielded-Quad-KEM + Shield-Cascade-2map",
+      "size_bytes": 65536,
+      "encrypt_ms": 3.3188340000000003,
+      "decrypt_ms": 3.2506660000000003,
+      "effective_enc_mib_per_sec": 18.83191506414602,
+      "kem_share_pct": 50.749510219553
+    },
+    {
+      "algorithm": "Shielded-Quad-KEM + Shield-Fast-ChaCha",
+      "size_bytes": 65536,
+      "encrypt_ms": 1.820416,
+      "decrypt_ms": 1.723375,
+      "effective_enc_mib_per_sec": 34.33281184081001,
+      "kem_share_pct": 91.87685671846435
+    },
+    {
+      "algorithm": "RSA-3072-OAEP + AES-256-GCM",
+      "size_bytes": 65536,
+      "encrypt_ms": 0.476666,
+      "decrypt_ms": 2.330834,
+      "effective_enc_mib_per_sec": 131.1190645021881,
+      "kem_share_pct": 37.849563425962835
+    },
+    {
+      "algorithm": "ECC-X25519 + ChaCha20-Poly1305",
+      "size_bytes": 65536,
+      "encrypt_ms": 0.113792,
+      "decrypt_ms": 0.104875,
+      "effective_enc_mib_per_sec": 549.2477502812148,
+      "kem_share_pct": 23.068405511811026
+    },
+    {
+      "algorithm": "PqHybridChaos + CNN-v2-6map",
+      "size_bytes": 1048576,
+      "encrypt_ms": 121.268959,
+      "decrypt_ms": 103.064791,
+      "effective_enc_mib_per_sec": 8.246133291207688,
+      "kem_share_pct": 47.87553837251955
+    },
+    {
+      "algorithm": "LattesFp + CNN-v2-2map",
+      "size_bytes": 1048576,
+      "encrypt_ms": 24.109041,
+      "decrypt_ms": 24.508584,
+      "effective_enc_mib_per_sec": 41.47821557896061,
+      "kem_share_pct": 1.3072523291158697
+    },
+    {
+      "algorithm": "Shielded-Quad-KEM + Shield-Cascade-2map",
+      "size_bytes": 1048576,
+      "encrypt_ms": 26.879707999999997,
+      "decrypt_ms": 27.887667,
+      "effective_enc_mib_per_sec": 37.20278508977851,
+      "kem_share_pct": 6.156287114428475
+    },
+    {
+      "algorithm": "Shielded-Quad-KEM + Shield-Fast-ChaCha",
+      "size_bytes": 1048576,
+      "encrypt_ms": 3.1145,
+      "decrypt_ms": 3.343375,
+      "effective_enc_mib_per_sec": 321.07882485150105,
+      "kem_share_pct": 53.10377267619201
+    },
+    {
+      "algorithm": "RSA-3072-OAEP + AES-256-GCM",
+      "size_bytes": 1048576,
+      "encrypt_ms": 5.013833,
+      "decrypt_ms": 7.493209,
+      "effective_enc_mib_per_sec": 199.44820659164358,
+      "kem_share_pct": 3.70640585755449
+    },
+    {
+      "algorithm": "ECC-X25519 + ChaCha20-Poly1305",
+      "size_bytes": 1048576,
+      "encrypt_ms": 1.654417,
+      "decrypt_ms": 1.666042,
+      "effective_enc_mib_per_sec": 604.4425317196329,
+      "kem_share_pct": 1.8813273799773576
+    },
+    {
+      "algorithm": "PqHybridChaos + CNN-v2-6map",
+      "size_bytes": 10485760,
+      "encrypt_ms": 709.905709,
+      "decrypt_ms": 677.844334,
+      "effective_enc_mib_per_sec": 14.086377772741645,
+      "kem_share_pct": 8.345574383879198
+    },
+    {
+      "algorithm": "LattesFp + CNN-v2-2map",
+      "size_bytes": 10485760,
+      "encrypt_ms": 238.74224999999998,
+      "decrypt_ms": 243.57204199999998,
+      "effective_enc_mib_per_sec": 41.88617640991488,
+      "kem_share_pct": 0.13620002324682795
+    },
+    {
+      "algorithm": "Shielded-Quad-KEM + Shield-Cascade-2map",
+      "size_bytes": 10485760,
+      "encrypt_ms": 254.511708,
+      "decrypt_ms": 260.72904200000005,
+      "effective_enc_mib_per_sec": 39.29092330793678,
+      "kem_share_pct": 0.6721368590241829
+    },
+    {
+      "algorithm": "Shielded-Quad-KEM + Shield-Fast-ChaCha",
+      "size_bytes": 10485760,
+      "encrypt_ms": 15.825792000000002,
+      "decrypt_ms": 18.728375,
+      "effective_enc_mib_per_sec": 631.8799084431287,
+      "kem_share_pct": 10.845163388979206
+    },
+    {
+      "algorithm": "RSA-3072-OAEP + AES-256-GCM",
+      "size_bytes": 10485760,
+      "encrypt_ms": 47.214625000000005,
+      "decrypt_ms": 49.310083999999996,
+      "effective_enc_mib_per_sec": 211.79878056852087,
+      "kem_share_pct": 0.3978280035052698
+    },
+    {
+      "algorithm": "ECC-X25519 + ChaCha20-Poly1305",
+      "size_bytes": 10485760,
+      "encrypt_ms": 13.85325,
+      "decrypt_ms": 14.165792,
+      "effective_enc_mib_per_sec": 721.8522729323445,
+      "kem_share_pct": 0.19309548300940213
+    },
+    {
+      "algorithm": "PqHybridChaos + CNN-v2-6map",
+      "size_bytes": 67108864,
+      "encrypt_ms": 4114.475084000001,
+      "decrypt_ms": 4115.738,
+      "effective_enc_mib_per_sec": 15.554839607335921,
+      "kem_share_pct": 1.4119794339238243
+    },
+    {
+      "algorithm": "LattesFp + CNN-v2-2map",
+      "size_bytes": 67108864,
+      "encrypt_ms": 1528.819625,
+      "decrypt_ms": 1556.016,
+      "effective_enc_mib_per_sec": 41.862361624249814,
+      "kem_share_pct": 0.021367268882357522
+    },
+    {
+      "algorithm": "Shielded-Quad-KEM + Shield-Cascade-2map",
+      "size_bytes": 67108864,
+      "encrypt_ms": 1626.247291,
+      "decrypt_ms": 1658.124417,
+      "effective_enc_mib_per_sec": 39.35440836961862,
+      "kem_share_pct": 0.1051602674122456
+    },
+    {
+      "algorithm": "Shielded-Quad-KEM + Shield-Fast-ChaCha",
+      "size_bytes": 67108864,
+      "encrypt_ms": 95.44104200000001,
+      "decrypt_ms": 109.194583,
+      "effective_enc_mib_per_sec": 670.5710526504939,
+      "kem_share_pct": 1.8075735174810852
+    },
+    {
+      "algorithm": "RSA-3072-OAEP + AES-256-GCM",
+      "size_bytes": 67108864,
+      "encrypt_ms": 305.009542,
+      "decrypt_ms": 307.659209,
+      "effective_enc_mib_per_sec": 209.82950100623407,
+      "kem_share_pct": 0.06096792866893325
+    },
+    {
+      "algorithm": "ECC-X25519 + ChaCha20-Poly1305",
+      "size_bytes": 67108864,
+      "encrypt_ms": 90.213375,
+      "decrypt_ms": 91.305625,
+      "effective_enc_mib_per_sec": 709.4291727806436,
+      "kem_share_pct": 0.034917217097797305
+    }
+  ],
+  "v1_comparison": [
+    {
+      "filename": "WAV_1MG.wav",
+      "size_mb": 0.9999828338623047,
+      "v1_python_sec": 0.3276651620864868,
+      "v1_python_mb_per_sec": 3.051843618328763,
+      "projected_v2_6map_sec": 0.06312533286324215,
+      "projected_v2_2map_sec": 0.023782154245257377,
+      "speedup_6map": 5.190707869950672,
+      "speedup_2map": 13.777774658569024
+    },
+    {
+      "filename": "WAV_2MG.wav",
+      "size_mb": 2.0069828033447266,
+      "v1_python_sec": 0.1257688283920288,
+      "v1_python_mb_per_sec": 15.957712487301254,
+      "projected_v2_6map_sec": 0.12669363235227682,
+      "projected_v2_2map_sec": 0.04773119395697117,
+      "speedup_6map": 0.9927004700782707,
+      "speedup_2map": 2.6349399201161234
+    },
+    {
+      "filename": "StarWars60.wav",
+      "size_mb": 2.5234642028808594,
+      "v1_python_sec": 0.3201554536819458,
+      "v1_python_mb_per_sec": 7.881996617142625,
+      "projected_v2_6map_sec": 0.15929725229389763,
+      "projected_v2_2map_sec": 0.06001444512152671,
+      "speedup_6map": 2.009798970614199,
+      "speedup_2map": 5.334639902670841
+    },
+    {
+      "filename": "CantinaBand60.wav",
+      "size_mb": 2.5234642028808594,
+      "v1_python_sec": 0.321362042427063,
+      "v1_python_mb_per_sec": 7.852402803462982,
+      "projected_v2_6map_sec": 0.15929725229389763,
+      "projected_v2_2map_sec": 0.06001444512152671,
+      "speedup_6map": 2.0173734185581664,
+      "speedup_2map": 5.3547448747767055
+    },
+    {
+      "filename": "WAV_5MG.wav",
+      "size_mb": 5.044168472290039,
+      "v1_python_sec": 0.32382922172546386,
+      "v1_python_mb_per_sec": 15.57663155107845,
+      "projected_v2_6map_sec": 0.31842027987794974,
+      "projected_v2_2map_sec": 0.11996325195276736,
+      "speedup_6map": 1.0169868007451892,
+      "speedup_2map": 2.6994034961053224
+    },
+    {
+      "filename": "WAV_10MG.wav",
+      "size_mb": 10.055669784545898,
+      "v1_python_sec": 0.6906593561172485,
+      "v1_python_mb_per_sec": 14.559521557887672,
+      "projected_v2_6map_sec": 0.6347783990057096,
+      "projected_v2_2map_sec": 0.23914959513032436,
+      "speedup_6map": 1.0880322285683768,
+      "speedup_2map": 2.887980453158929
+    },
+    {
+      "filename": "698630_5674468-lq.wav",
+      "size_mb": 11.90192985534668,
+      "v1_python_sec": 1.6946085453033448,
+      "v1_python_mb_per_sec": 7.023409558704996,
+      "projected_v2_6map_sec": 0.7513261812023994,
+      "projected_v2_2map_sec": 0.28305839065539834,
+      "speedup_6map": 2.255489809487732,
+      "speedup_2map": 5.986780824195384
+    },
+    {
+      "filename": "temple_of_love-sisters_of_mercy.wav",
+      "size_mb": 20.509323120117188,
+      "v1_python_sec": 2.9077480316162108,
+      "v1_python_mb_per_sec": 7.053335741996018,
+      "projected_v2_6map_sec": 1.2946800734135973,
+      "projected_v2_2map_sec": 0.48776425893688197,
+      "speedup_6map": 2.2459201244594302,
+      "speedup_2map": 5.961379864022553
+    },
+    {
+      "filename": "698692_7834424-lq.wav",
+      "size_mb": 97.32063102722168,
+      "v1_python_sec": 9.70367889404297,
+      "v1_python_mb_per_sec": 10.029250976860563,
+      "projected_v2_6map_sec": 6.143502688267219,
+      "projected_v2_2map_sec": 2.3145339899443385,
+      "speedup_6map": 1.5795026691491367,
+      "speedup_2map": 4.192497900744301
+    },
+    {
+      "filename": "698329_5863633-lq.wav",
+      "size_mb": 144.0389003753662,
+      "v1_python_sec": 10.366541075706483,
+      "v1_python_mb_per_sec": 13.894596020355799,
+      "projected_v2_6map_sec": 9.092659617297375,
+      "projected_v2_2map_sec": 3.4256141506084203,
+      "speedup_6map": 1.1400999830660927,
+      "speedup_2map": 3.0261846839537636
+    },
+    {
+      "filename": "698288_5863633-lq.wav",
+      "size_mb": 166.24152946472168,
+      "v1_python_sec": 11.928342390060426,
+      "v1_python_mb_per_sec": 13.936683239680175,
+      "projected_v2_6map_sec": 10.494232028587044,
+      "projected_v2_2map_sec": 3.9536495645903345,
+      "speedup_6map": 1.1366570090661958,
+      "speedup_2map": 3.0170459458250964
+    },
+    {
+      "filename": "698432_1089955-lq.wav",
+      "size_mb": 226.09870719909668,
+      "v1_python_sec": 32.337061166763306,
+      "v1_python_mb_per_sec": 6.991937394468164,
+      "projected_v2_6map_sec": 14.272801160761727,
+      "projected_v2_2map_sec": 5.377206635131716,
+      "speedup_6map": 2.2656422381657775,
+      "speedup_2map": 6.013728569679785
+    },
+    {
+      "filename": "rainfall_1_hour.wav",
+      "size_mb": 302.8107433319092,
+      "v1_python_sec": 43.63064527511597,
+      "v1_python_mb_per_sec": 6.940322367971312,
+      "projected_v2_6map_sec": 19.115357104244698,
+      "projected_v2_2map_sec": 7.2016154289625876,
+      "speedup_6map": 2.2824917702127303,
+      "speedup_2map": 6.05845253825239
+    }
+  ],
+  "stats": {
+    "shannon_entropy": 7.997215412216703,
+    "chi_square_p": 0.5229306720424741,
+    "serial_autocorr_lag1": -0.009652920614489498,
+    "sac_ratio": 0.496826171875,
+    "v1_stereo_corr": 1.0,
+    "v2_stereo_corr": 0.007975188514690893,
+    "nist": {
+      "monobit_p": 0.9273728952602939,
+      "block_freq_p": 0.021789817684266525,
+      "runs_p": 0.2574394126062355,
+      "longest_run_p": 0.489162427055603,
+      "cusum_p": 0.48880214035627223,
+      "approx_entropy_p": 0.15864840678893793,
+      "dft_spectral_p": 0.09412703037958335
+    }
+  },
+  "attack_1_bergamo": {
+    "x": 0.73,
+    "true_a": 12345,
+    "true_b": 67890,
+    "recovered_a": 12345,
+    "iterations": 1479,
+    "true_shared_secret": -0.589899787901605,
+    "recovered_shared_secret": -0.589899787901605,
+    "abs_error": 0.0,
+    "cracked": true
+  },
+  "attack_2_twist": {
+    "demo_prime": 1099512654239,
+    "smooth_modulus": 18480,
+    "secret_scalar": 112394521952,
+    "true_residue": 12032,
+    "recovered_residue": 6448,
+    "oracle_queries": 6,
+    "unvalidated_leaked": true,
+    "validated_rejected": true
+  },
+  "attack_3_scaling": [
+    {
+      "bit_size": 20,
+      "chebyshev_ops": 973,
+      "chebyshev_ms": 0.034832999999999996,
+      "chebyshev_solved": true,
+      "lattes_ops": 932,
+      "lattes_ms": 0.132875,
+      "lattes_solved": true,
+      "ecc_ops": 824,
+      "ecc_ms": 0.1085,
+      "ecc_solved": true,
+      "rsa_ops": 51,
+      "rsa_ms": 0.0021999999999999997,
+      "rsa_solved": true
+    },
+    {
+      "bit_size": 24,
+      "chebyshev_ops": 2976,
+      "chebyshev_ms": 0.042833,
+      "chebyshev_solved": true,
+      "lattes_ops": 3724,
+      "lattes_ms": 0.5175829999999999,
+      "lattes_solved": true,
+      "ecc_ops": 3332,
+      "ecc_ms": 0.499167,
+      "ecc_solved": true,
+      "rsa_ops": 119,
+      "rsa_ms": 0.0034832,
+      "rsa_solved": true
+    },
+    {
+      "bit_size": 28,
+      "chebyshev_ops": 15570,
+      "chebyshev_ms": 0.214708,
+      "chebyshev_solved": true,
+      "lattes_ops": 14249,
+      "lattes_ms": 2.1739580000000003,
+      "lattes_solved": true,
+      "ecc_ops": 17486,
+      "ecc_ms": 2.778,
+      "ecc_solved": true,
+      "rsa_ops": 215,
+      "rsa_ms": 0.0047666,
+      "rsa_solved": true
+    },
+    {
+      "bit_size": 32,
+      "chebyshev_ops": 47626,
+      "chebyshev_ms": 0.755375,
+      "chebyshev_solved": true,
+      "lattes_ops": 59582,
+      "lattes_ms": 10.071458,
+      "lattes_solved": true,
+      "ecc_ops": 69945,
+      "ecc_ms": 12.354000000000001,
+      "ecc_solved": true,
+      "rsa_ops": 343,
+      "rsa_ms": 0.0064916,
+      "rsa_solved": true
+    },
+    {
+      "bit_size": 36,
+      "chebyshev_ops": 190505,
+      "chebyshev_ms": 4.338,
+      "chebyshev_solved": true,
+      "lattes_ops": 215016,
+      "lattes_ms": 44.650875,
+      "lattes_solved": true,
+      "ecc_ops": 279779,
+      "ecc_ms": 61.375125000000004,
+      "ecc_solved": true,
+      "rsa_ops": 497,
+      "rsa_ms": 0.013108400000000001,
+      "rsa_solved": true
+    }
+  ],
+  "attack_4_known_plaintext": {
+    "message_bytes": 512,
+    "wav_header_bytes": 44,
+    "v1_recovered_bytes": 512,
+    "v1_recovered_ratio": 1.0,
+    "v2_bit_match_ratio": 0.509765625
+  },
+  "attack_5_malleability": {
+    "v1_malleable": true,
+    "v2_tamper_rejected": true,
+    "brute_force": [
+      {
+        "key_bits": 8,
+        "trials": 16,
+        "all_recovered": true,
+        "mean_attempts": 121.0625,
+        "expected_mean_attempts": 128.0
+      },
+      {
+        "key_bits": 12,
+        "trials": 8,
+        "all_recovered": true,
+        "mean_attempts": 1359.625,
+        "expected_mean_attempts": 2048.0
+      }
+    ]
+  },
+  "attack_6_differential": {
+    "trials": 1024,
+    "rounds": [
+      {
+        "rounds": 0,
+        "diff_bit_flip_ratio": 0.0078125,
+        "max_linear_bias": 0.5
+      },
+      {
+        "rounds": 1,
+        "diff_bit_flip_ratio": 0.4997100830078125,
+        "max_linear_bias": 0.041015625
+      },
+      {
+        "rounds": 2,
+        "diff_bit_flip_ratio": 0.5021286010742188,
+        "max_linear_bias": 0.0390625
+      },
+      {
+        "rounds": 4,
+        "diff_bit_flip_ratio": 0.5024642944335938,
+        "max_linear_bias": 0.044921875
+      },
+      {
+        "rounds": 6,
+        "diff_bit_flip_ratio": 0.4998321533203125,
+        "max_linear_bias": 0.044921875
+      }
+    ],
+    "full_round_diff_ratio": 0.4998321533203125,
+    "full_round_max_linear_bias": 0.044921875,
+    "chunk_0_vs_chunk_1_corr": -0.00019987132285365658,
+    "ratcheting_independent": true
+  },
+  "attack_7_timing": {
+    "samples_per_class": 500,
+    "sparse_mean_ns": 22.459046052631578,
+    "dense_mean_ns": 22.413684210526316,
+    "welch_t_statistic": 0.4790518761303202,
+    "constant_time_div_pass": true,
+    "blinding_trials": 16,
+    "distinct_blind_factors": 16,
+    "blinding_invariant": true
+  },
+  "attack_8_lwe": {
+    "toy_dim": 6,
+    "toy_q": 3329,
+    "toy_eta": 2,
+    "toy_candidates_checked": 10562,
+    "toy_cracked": true,
+    "prod_dim": 768,
+    "prod_q": 3329,
+    "prod_eta": 2,
+    "prod_classical_log2_ops": 182.5,
+    "prod_quantum_log2_ops": 165.6,
+    "fo_implicit_reject_verified": true
+  },
+  "attack_9_shield": {
+    "quad_min_rail_avalanche": 0.49578857421875,
+    "quad_max_rail_avalanche": 0.5018310546875,
+    "quad_low_order_x25519_rejected": true,
+    "quad_fo_implicit_reject_verified": true,
+    "quad_rail_resilience_verified": true,
+    "outer_forged_reject_us": 30.744812500000002,
+    "full_cascade_open_us": 4237.542,
+    "outer_rejects_before_inner_cnn": true,
+    "outer_forgery_samples": 500,
+    "outer_sparse_mean_ns": 682.8505263157895,
+    "outer_dense_mean_ns": 683.9478947368422,
+    "outer_forgery_welch_t": -1.6593188264000618,
+    "outer_ct_gate_pass": true,
+    "dual_kdf_argon_surviving_avalanche": 0.4954833984375,
+    "dual_kdf_chaos_surviving_avalanche": 0.4935302734375,
+    "dual_kdf_resilience_verified": true
+  }
+}
