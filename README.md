@@ -116,6 +116,14 @@ cargo run --release -p chaos-bench -- --out-dir docs/benchmarks --max-attack-bit
 cargo bench
 ```
 
+## Preliminary Paper (`paper/`)
+
+A preliminary LaTeX manuscript documenting the full `v1` (2023 Python audio chaos) $\to$ `Pure-Chaos v2` $\to$ `Shielded v3` progression, 0-ULP division-free `Fp64` optimization, and 9-attack cryptanalytic & side-channel evaluation lives in [`paper/main.tex`](paper/main.tex) (bibliography: [`paper/references.bib`](paper/references.bib), compiled PDF: [`paper/main.pdf`](paper/main.pdf)):
+
+```bash
+cd paper && make       # builds main.pdf via tectonic (or `make pdflatex` for TeXLive/Overleaf)
+```
+
 ## Development & MSRV
 
 - **MSRV:** Rust **1.88** (Edition 2024).
