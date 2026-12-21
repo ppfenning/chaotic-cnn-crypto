@@ -10,9 +10,9 @@ audit,metric,value,verdict
 attack_6_differential,full_round_diff_ratio,0.499832,UNCRACKED
 attack_6_differential,full_round_max_linear_bias,0.044922,UNCRACKED
 attack_6_differential,chunk_0_vs_chunk_1_corr,-0.000200,PASS
-attack_7_timing,sparse_mean_ns,13.543,INFO
-attack_7_timing,dense_mean_ns,13.681,INFO
-attack_7_timing,welch_t_statistic,-36.5245,WARN
+attack_7_timing,sparse_mean_ns,13.936,INFO
+attack_7_timing,dense_mean_ns,13.927,INFO
+attack_7_timing,welch_t_statistic,0.2291,PASS
 attack_7_timing,blinding_invariant,true,PASS
 attack_8_lwe,toy_dim6_cracked,true,CRACKED_CONTROL
 attack_8_lwe,prod_768_classical_log2_ops,182.5,UNCRACKED

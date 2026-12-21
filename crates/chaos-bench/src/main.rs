@@ -1606,7 +1606,7 @@ fn format_markdown_report(s: &BenchmarkSummary) -> String {
     );
     let _ = writeln!(
         md,
-        "  - *Audit note:* `Fp64::div_pos` eliminates all CPU `idiv` instructions via 5 unrolled Q2.62 Newton-Raphson reciprocal multiplies + fixed arithmetic-masked adjustments (with power-of-two bitmask `fold_symmetric` and 1-multiply Barrett `wrap_two_pi`); any residual sub-nanosecond Welch `|t| >= 4.5` reflects LLVM x86 lowering of 128-bit `const fn` masks without `unsafe` inline assembly."
+        "  - *Audit note:* `Fp64::div_pos` eliminates all CPU `idiv` instructions and 128-bit variable `shrd %cl` shifts via 5 unrolled Q2.62 Newton-Raphson reciprocal multiplies + pure 64-bit masked adjustments (with branchless `saturate_i128_to_i64`, branchless `sin_cos`, power-of-two bitmask `fold_symmetric`, and 1-multiply Barrett `wrap_two_pi`); both operand classes are timed through one shared `#[inline(never)]` batch kernel (`dudect` methodology) so x86 DSB µop-cache alignment cannot bias either class."
     );
     let _ = writeln!(
         md,

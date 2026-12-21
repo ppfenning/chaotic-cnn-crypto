@@ -15,15 +15,6 @@ impl ConstantTimeEq for Fp64 {
     }
 }
 
-/// Closed quadrant classification for angle reduction in `sin_cos`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Quadrant {
-    Zero,
-    HalfPi,
-    Pi,
-    ThreeHalfPi,
-}
-
 /// Internal Q16.60 shift used during polynomial evaluation.
 const POLY_SHIFT: u32 = 60;
 /// Difference between internal Q16.60 and public Q16.48 precision.
@@ -35,6 +26,13 @@ const THREE_QUARTER_PI_RAW: i128 = 663_209_789_252_666;
 const FIVE_QUARTER_PI_RAW: i128 = 1_105_349_648_754_444;
 const SEVEN_QUARTER_PI_RAW: i128 = 1_547_489_508_256_221;
 const THREE_HALF_PI_RAW: i128 = 1_326_419_578_505_333;
+
+// Exact telescoping deltas for branchless quadrant reduction in `sin_cos`
+// (preserving 0-ULP parity with `HALF_PI_RAW`, `Fp64::PI`, `THREE_HALF_PI_RAW`, and `Fp64::TWO_PI`).
+const SIN_D1: u64 = HALF_PI_RAW as u64;
+const SIN_D2: u64 = (Fp64::PI.0 as u64) - (HALF_PI_RAW as u64);
+const SIN_D3: u64 = (THREE_HALF_PI_RAW as u64) - (Fp64::PI.0 as u64);
+const SIN_D4: u64 = TWO_PI_U64 - (THREE_HALF_PI_RAW as u64);
 
 // Odd polynomial coefficients for sin(r) on [-pi/4, pi/4] in Q16.60.
 const S01: i128 = 1_152_921_504_606_846_976;
@@ -74,14 +72,22 @@ const fn nr_step_q62(d_norm: u128, x: u64) -> u64 {
 }
 
 #[inline]
+const fn ct_lt_i128(a: i128, b: i128) -> u64 {
+    const SIGN: u128 = 1_u128 << 127;
+    let au = (a as u128) ^ SIGN;
+    let bu = (b as u128) ^ SIGN;
+    let (_, borrow) = au.overflowing_sub(bu);
+    borrow as u64
+}
+
+#[inline]
 const fn saturate_i128_to_i64(value: i128) -> i64 {
-    if value > i64::MAX as i128 {
-        i64::MAX
-    } else if value < i64::MIN as i128 {
-        i64::MIN
-    } else {
-        value as i64
-    }
+    let hi_mask = 0_u64.wrapping_sub(ct_lt_i128(i64::MAX as i128, value));
+    let lo_mask = 0_u64.wrapping_sub(ct_lt_i128(value, i64::MIN as i128));
+    let raw = value as i64 as u64;
+    let clamped_hi = (raw & !hi_mask) | ((i64::MAX as u64) & hi_mask);
+    let clamped = (clamped_hi & !lo_mask) | ((i64::MIN as u64) & lo_mask);
+    clamped as i64
 }
 
 #[inline]
@@ -228,8 +234,9 @@ impl Fp64 {
         let x128 = x5 as u128;
         let prod_lo = num_lo * x128;
         let prod_hi = (num_hi * x128).wrapping_add(prod_lo >> 64);
-        let w = (prod_hi << 1) | ((prod_lo >> 63) & 1);
-        let q0 = (w >> (63 - s)) as u64;
+        let w_lo = ((prod_hi as u64) << 1) | (((prod_lo >> 63) as u64) & 1);
+        let w_hi = (prod_hi >> 63) as u64;
+        let q0 = ((w_hi << s) << 1) | (w_lo >> (63 - s));
 
         let (_, under_borrow1) = clamped_num.overflowing_sub((q0 as u128) * den_u128);
         let q1 = q0.wrapping_sub(under_borrow1 as u64);
@@ -296,22 +303,26 @@ impl Fp64 {
     /// Table-free pure-integer `(sin(self), cos(self))` in Q16.48.
     ///
     /// Reduces `self` modulo `TWO_PI` into `[0, 2*pi)`, folds to `[-pi/4, pi/4]`
-    /// via exhaustive quadrant matching, and evaluates high-precision odd/even
+    /// via branchless quadrant masks, and evaluates high-precision odd/even
     /// polynomials in Q16.60 `i128` arithmetic (max error `<= 1 ULP` in Q16.48).
     #[inline]
     pub const fn sin_cos(self) -> (Self, Self) {
-        let x = self.wrap_two_pi().0 as i128;
-        let (quadrant, r48) = if x < QUARTER_PI_RAW {
-            (Quadrant::Zero, x)
-        } else if x < THREE_QUARTER_PI_RAW {
-            (Quadrant::HalfPi, x - HALF_PI_RAW)
-        } else if x < FIVE_QUARTER_PI_RAW {
-            (Quadrant::Pi, x - (Self::PI.0 as i128))
-        } else if x < SEVEN_QUARTER_PI_RAW {
-            (Quadrant::ThreeHalfPi, x - THREE_HALF_PI_RAW)
-        } else {
-            (Quadrant::Zero, x - (Self::TWO_PI.0 as i128))
-        };
+        let x_u64 = self.wrap_two_pi().0 as u64;
+        let ge1 = 1_u64 ^ (x_u64.overflowing_sub(QUARTER_PI_RAW as u64).1 as u64);
+        let ge2 = 1_u64 ^ (x_u64.overflowing_sub(THREE_QUARTER_PI_RAW as u64).1 as u64);
+        let ge3 = 1_u64 ^ (x_u64.overflowing_sub(FIVE_QUARTER_PI_RAW as u64).1 as u64);
+        let ge4 = 1_u64 ^ (x_u64.overflowing_sub(SEVEN_QUARTER_PI_RAW as u64).1 as u64);
+
+        let m1 = 0_u64.wrapping_sub(ge1);
+        let m2 = 0_u64.wrapping_sub(ge2);
+        let m3 = 0_u64.wrapping_sub(ge3);
+        let m4 = 0_u64.wrapping_sub(ge4);
+
+        let offset = (SIN_D1 & m1)
+            .wrapping_add(SIN_D2 & m2)
+            .wrapping_add(SIN_D3 & m3)
+            .wrapping_add(SIN_D4 & m4);
+        let r48 = (x_u64 as i128) - (offset as i128);
 
         let r60 = r48 << EXTRA_BITS;
         let r2 = mul_q60(r60, r60);
@@ -348,17 +359,19 @@ impl Fp64 {
             );
 
         let round_half = 1_i128 << (EXTRA_BITS - 1);
-        let s = Self(((s60 + round_half) >> EXTRA_BITS) as i64);
-        let c = Self(((c60 + round_half) >> EXTRA_BITS) as i64);
-        let neg_s = Self(s.0.saturating_neg());
-        let neg_c = Self(c.0.saturating_neg());
+        let s_u64 = (((s60 + round_half) >> EXTRA_BITS) as i64) as u64;
+        let c_u64 = (((c60 + round_half) >> EXTRA_BITS) as i64) as u64;
 
-        match quadrant {
-            Quadrant::Zero => (s, c),
-            Quadrant::HalfPi => (c, neg_s),
-            Quadrant::Pi => (neg_s, neg_c),
-            Quadrant::ThreeHalfPi => (neg_c, s),
-        }
+        let swap_mask = (m1 ^ m2) | (m3 ^ m4);
+        let neg_sin_mask = m2 ^ m4;
+        let neg_cos_mask = m1 ^ m3;
+
+        let sin_base = (s_u64 & !swap_mask) | (c_u64 & swap_mask);
+        let cos_base = (c_u64 & !swap_mask) | (s_u64 & swap_mask);
+
+        let out_sin = ((sin_base ^ neg_sin_mask).wrapping_sub(neg_sin_mask)) as i64;
+        let out_cos = ((cos_base ^ neg_cos_mask).wrapping_sub(neg_cos_mask)) as i64;
+        (Self(out_sin), Self(out_cos))
     }
 
     /// Extract a bijectively mixed 64-bit entropy word from the fixed-point state.

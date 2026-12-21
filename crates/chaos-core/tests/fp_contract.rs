@@ -131,3 +131,110 @@ fn core_error_variants_and_display() {
     }
     assert_ne!(CoreError::UnknownMapId(1), CoreError::UnknownMapId(2));
 }
+
+#[test]
+fn fp64_branchless_zero_ulp_parity_contract() {
+    // 1. div_pos 0-ULP parity against exact i128 truncating division (including den=1, s=63, saturation)
+    let ref_div_pos = |a: Fp64, b: Fp64| -> Fp64 {
+        let den = if b.raw() <= 0 { 1_i128 } else { b.raw() as i128 };
+        let scaled = (a.raw() as i128) << Fp64::FRAC_BITS;
+        let q = scaled / den;
+        let sat = if q > i64::MAX as i128 {
+            i64::MAX
+        } else if q < i64::MIN as i128 {
+            i64::MIN
+        } else {
+            q as i64
+        };
+        Fp64::from_raw(sat)
+    };
+
+    let edge_nums = [
+        i64::MIN,
+        i64::MIN + 1,
+        -(1_i64 << 48),
+        -1,
+        0,
+        1,
+        1_i64 << 48,
+        i64::MAX - 1,
+        i64::MAX,
+    ];
+    let edge_dens = [
+        i64::MIN,
+        -1,
+        0,
+        1,
+        2,
+        3,
+        1_i64 << 31,
+        1_i64 << 48,
+        (1_i64 << 62) + 12345,
+        i64::MAX,
+    ];
+    for &n in &edge_nums {
+        for &d in &edge_dens {
+            let a = Fp64::from_raw(n);
+            let b = Fp64::from_raw(d);
+            assert_eq!(a.div_pos(b), ref_div_pos(a, b), "div_pos mismatch for ({n}, {d})");
+        }
+    }
+
+    // 2. mul saturation parity against exact i128 shift + clamp
+    for &n in &edge_nums {
+        for &m in &edge_nums {
+            let prod = ((n as i128) * (m as i128)) >> Fp64::FRAC_BITS;
+            let expected = if prod > i64::MAX as i128 {
+                i64::MAX
+            } else if prod < i64::MIN as i128 {
+                i64::MIN
+            } else {
+                prod as i64
+            };
+            assert_eq!(
+                Fp64::from_raw(n).mul(Fp64::from_raw(m)).raw(),
+                expected,
+                "mul mismatch for ({n}, {m})"
+            );
+        }
+    }
+
+    // 3. sin_cos boundary & deterministic PRNG sweep (quadrant thresholds +/- 2 ULP + 100k inputs)
+    let boundaries = [
+        0_i64,
+        221_069_929_750_889,
+        442_139_859_501_778,
+        663_209_789_252_666,
+        884_279_719_003_555,
+        1_105_349_648_754_444,
+        1_326_419_578_505_333,
+        1_547_489_508_256_221,
+        1_768_559_438_007_110,
+    ];
+    let check_sin_cos_invariants = |raw: i64| {
+        let theta = Fp64::from_raw(raw);
+        let (s, c) = theta.sin_cos();
+        let norm = s.mul(s).add(c.mul(c));
+        assert!(
+            (norm.raw() - Fp64::ONE.raw()).abs() <= (1_i64 << 5),
+            "unit circle error too large at raw={raw}: norm={}",
+            norm.raw()
+        );
+        // Exact periodicity under wrap_two_pi
+        assert_eq!(theta.sin_cos(), theta.wrap_two_pi().sin_cos());
+    };
+    for &b in &boundaries {
+        for delta in -2_i64..=2_i64 {
+            check_sin_cos_invariants(b.wrapping_add(delta));
+        }
+    }
+    let mut state: u64 = 0xD1B5_4A32_D192_ED03;
+    for _ in 0..100_000 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let a = Fp64::from_raw(state as i64);
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let b = Fp64::from_raw(((state >> 1) | 1) as i64);
+        assert_eq!(a.div_pos(b), ref_div_pos(a, b));
+        check_sin_cos_invariants(a.raw());
+    }
+}
