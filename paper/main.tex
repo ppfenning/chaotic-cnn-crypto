@@ -6,8 +6,18 @@
 \usepackage{array}
 \usepackage{graphicx}
 \usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
 \usepackage{cite}
 \usepackage[hidelinks]{hyperref}
+
+\setcounter{topnumber}{2}
+\setcounter{dbltopnumber}{2}
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\dbltopfraction}{0.9}
+\renewcommand{\textfraction}{0.08}
+\renewcommand{\floatpagefraction}{0.8}
+\renewcommand{\dblfloatpagefraction}{0.8}
 
 \title{\textbf{From Floating-Point Audio Chaos to Post-Quantum Hybrid File Encryption:\\Hardening, Cryptanalyzing, and Shielding Coupled Chaotic Neural Network Ciphers in Safe Rust}\\\large Preliminary Draft (v0.1)}
 
@@ -86,7 +96,14 @@ The symmetric core couples a caller-selected recipe of 1--16 chaotic maps (authe
     \item \textbf{Logistic (\texttt{0x05}, 1D Q0.64):} $x' = r x(1-x)$ with key-derived $r \in [3.999, 4.0)$ and an odd-LSB sink guard preventing collapse to $\{0, 2^{63}\}$.
     \item \textbf{Chirikov Standard Map (\texttt{0x06}, 2D symplectic)~\cite{chirikov1979}:} $p' = (p + 5\sin\theta)\bmod 2\pi$, $\theta' = (\theta + p')\bmod 2\pi$.
 \end{enumerate}
-The fast 2-map recipe (\texttt{FAST\_RECIPE}) composes H{\'e}non and Chirikov. Each map receives bounded capacity-derived perturbations ($\pm 2^{-36}$) and feeds bijectively mixed 64-bit words into a key-weighted synaptic diffusion layer (\texttt{BLOCK\_ROUNDS = 6}, \texttt{FRAME\_ROUNDS = 8}).
+The fast 2-map recipe (\texttt{FAST\_RECIPE}) composes H{\'e}non and Chirikov. Figure~\ref{fig:attractors} plots two-key trajectories emitted directly by \texttt{chaos-core}'s Q16.48 \texttt{Fp64} and Q0.64 Logistic arithmetic across all six attractors, confirming that division-free fixed-point folding preserves strange-attractor geometry and sensitive dependence without collapsing into short limit cycles. Each map receives bounded capacity-derived perturbations ($\pm 2^{-36}$) and feeds bijectively mixed 64-bit words into a key-weighted synaptic diffusion layer (\texttt{BLOCK\_ROUNDS = 6}, \texttt{FRAME\_ROUNDS = 8}).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig1_attractors.pdf}
+\caption{Two-key phase-space portraits emitted directly by \texttt{chaos-core}'s division-free Q16.48 \texttt{Fp64} (panels a--d, f) and Q0.64 Logistic (panel e) arithmetic across all six \texttt{DEFAULT\_RECIPE} attractors, generalizing the 2023 four-map floating-point study~\cite{pfenning2023cnn}. Fixed-point folding preserves broadband ergodic mixing without IEEE-754 drift.}
+\label{fig:attractors}
+\end{figure*}
 
 Authenticated encryption follows the \texttt{STREAM} construction~\cite{hoang2015stream} over 64\,KiB chunks with 256-bit tags. After every non-final chunk, \texttt{AeadSession} absorbs a domain-separated ratchet frame (\texttt{0xFF}), squeezes a fresh 32-byte subkey and 24-byte nonce, and re-instantiates \texttt{CnnSponge} with fresh synaptic weights and attractor initial conditions (\texttt{chaos-cnn-ratchet-v2}), providing forward security and eliminating cross-chunk trajectory correlation. For passphrase encryption and encrypted private-key PEM armor, \texttt{cnn\_kdf\_memhard} fills a 64\,MiB arena ($N = 1{,}048{,}576$ 64-byte blocks, $t_{\text{cost}}=2$) with Argon2i-style \emph{data-independent} chaotic mixing passes (219.50\,ms) and explicitly zeroizes the arena before returning.
 
@@ -104,7 +121,14 @@ To provide asymmetric public-key encryption without external ECC/RSA/lattice lib
 \section{Self-Adversarial Audit and the Safe-Rust Constant-Time Boundary}
 \label{sec:audit}
 
-Beyond passive NIST SP 800-22 checks (all 7 tests pass; Shannon entropy $7.997215$\,bits/byte; SAC $0.4968$; stereo correlation $0.0080$), we implemented 8 active attacks against \texttt{v1} and \texttt{v2}:
+Beyond passive NIST SP 800-22 checks (all 7 tests pass; Shannon entropy $7.997215$\,bits/byte; SAC $0.4968$; stereo correlation $0.0080$), we implemented 8 active attacks against \texttt{v1} and \texttt{v2} (Figure~\ref{fig:cryptanalysis}):
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig2_cryptanalysis.pdf}
+\caption{Active cryptanalytic verification: (a)~Attack~3 empirical $O(2^{b/2})$ DLP scaling across 20--36\,bit prime fields vs.\ Attack~1's $O(1)$ floating-point Bergamo break; (b)~Attack~6 reduced-round \texttt{CnnSponge} differential bit-flip saturation and linear bias decay up to \texttt{BLOCK\_ROUNDS = 6}.}
+\label{fig:cryptanalysis}
+\end{figure}
 \begin{itemize}
     \item \textbf{Attack 3 (20--36\,bit Asymmetric Scaling Race):} Confirms empirical $\log_2(\text{ops})/\text{bit}$ slopes of $0.4807$ (\texttt{ChebyshevFp}), $0.4925$ (\texttt{LattesFp}), and $0.5302$ (ECC), matching $O(\sqrt{p})$ generic DLP hardness.
     \item \textbf{Attack 6 (Reduced-Round Differential/Linear Bias \& Ratcheting):} With pre-instantiated neurons (mirroring \texttt{CnnSponge::absorb}), 0-round differential bit-flip ($0.0078$) and linear bias ($0.5000$) saturate to $0.4998$ / $0.0449$ by 6 rounds, and chunk-0 vs.\ chunk-1 ratcheting on identical zero blocks yields Pearson correlation $-0.000200$.
@@ -118,7 +142,60 @@ This honest empirical finding---together with the reality that no custom sponge 
 \section{Generation 3 (\texttt{Shielded v3}): Split-PRF Hybridization and Outer Gating}
 \label{sec:v3}
 
-To combine chaotic algorithmic diversity with formally standardized post-quantum and constant-time guarantees while keeping \texttt{chaos-core} and \texttt{chaos-kem} 100\% pure-chaos, we introduced an isolated pure-functional composition crate, \texttt{chaos-shield} (strictly memory-safe, zero I/O, and deterministic seed injection), implementing three pillars:
+To combine chaotic algorithmic diversity with formally standardized post-quantum and constant-time guarantees while keeping \texttt{chaos-core} and \texttt{chaos-kem} 100\% pure-chaos, we introduced an isolated pure-functional composition crate, \texttt{chaos-shield} (strictly memory-safe, zero I/O, and deterministic seed injection), implementing three pillars (Figure~\ref{fig:architecture}):
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    font=\footnotesize\sffamily,
+    >=Stealth,
+    stdbox/.style={draw=blue!65!black, fill=blue!7, rounded corners=3pt, minimum height=0.72cm, align=center, inner sep=4pt, line width=0.7pt},
+    chaosbox/.style={draw=violet!75!black, fill=violet!8, rounded corners=3pt, minimum height=0.72cm, align=center, inner sep=4pt, line width=0.7pt},
+    combbox/.style={draw=teal!70!black, fill=teal!8, rounded corners=3pt, minimum height=0.78cm, align=center, inner sep=4pt, line width=0.8pt},
+    gatebox/.style={draw=red!70!black, fill=red!6, rounded corners=3pt, minimum height=0.66cm, align=center, inner sep=4pt, line width=0.8pt},
+    plainbox/.style={draw=black!65, fill=black!3, rounded corners=3pt, minimum height=0.66cm, align=center, inner sep=4pt, line width=0.65pt},
+    arrow/.style={->, line width=0.75pt, draw=black!75},
+    gatearrow/.style={->, line width=0.8pt, draw=red!70!black, dashed}
+]
+    % Left side: Key Establishment
+    \node[stdbox, text width=3.1cm] (stdrails) {\textbf{Standard KEM Rails}\\ \texttt{X25519} + \texttt{ML-KEM-768}};
+    \node[chaosbox, text width=3.1cm, below=0.32cm of stdrails] (chaosrails) {\textbf{Pure-Chaos KEM Rails}\\ \texttt{LattesFp-256} + \texttt{CnnLwe-768}};
+    \node[combbox, text width=3.05cm, right=0.55cm of $(stdrails.east)!0.5!(chaosrails.east)$] (splitprf) {\textbf{Split-PRF Combiner}\\ $\text{BLAKE3}(\text{ss}_{\text{all}},\tau) \oplus \text{cnn\_kdf}(\text{ss}_{\text{chaos}},\tau)$};
+    \node[combbox, text width=6.7cm, below=0.38cm of chaosrails.south west, anchor=north west] (dualkdf) {\textbf{Passphrase Mode (\texttt{Shield-Dual-KDF}):} \texttt{Argon2id} (64\,MiB) $\oplus$ \texttt{cnn\_kdf\_memhard} (64\,MiB)};
+
+    \draw[arrow] (stdrails.east) -- ++(0.25,0) |- (splitprf.165);
+    \draw[arrow] (chaosrails.east) -- ++(0.25,0) |- (splitprf.195);
+    \draw[arrow, dashed] (dualkdf.north -| splitprf.south) -- node[midway, right, font=\scriptsize, xshift=1pt] {or passphrase} (splitprf.south);
+
+    % Right side: Stream Cascade & Outer Gate
+    \node[plainbox, text width=1.45cm, right=0.72cm of splitprf.north east, anchor=north west, yshift=0.30cm] (pt) {\textbf{Plaintext}\\ (64\,KiB chunks)};
+    \node[chaosbox, text width=2.85cm, right=0.42cm of pt] (inner) {\textbf{Inner \texttt{CNN-v2} Sponge}\\ Ratcheted 6-map/2-map\\ (256-bit inner tag)};
+    \node[stdbox, text width=2.65cm, right=0.42cm of inner] (outer) {\textbf{Outer \texttt{ChaCha20-}}\\ \textbf{\texttt{Poly1305}} (CT AEAD)};
+    \node[plainbox, text width=1.6cm, right=0.42cm of outer] (ct) {\textbf{Ciphertext}\\ + Outer Tag};
+
+    % Decrypt Gate Callout
+    \node[gatebox, text width=8.7cm, below=0.52cm of $(inner.south)!0.5!(outer.south)$] (gate) {\textbf{Decrypt Outer Constant-Time Gate:} Verify outer \texttt{Poly1305} \emph{first} --- forged 64\,KiB frames rejected in \textbf{18.6\,$\mu$s} (Welch $t = -1.80$, \textbf{PASS}); untrusted bytes \textbf{never} reach \texttt{CNN-v2} / \texttt{Fp64::div\_pos}.};
+
+    % Flow arrows
+    \draw[arrow] (splitprf.east) -- node[above, font=\scriptsize] {$K$} ++(0.45,0) |- (inner.south west);
+    \draw[arrow] (splitprf.east) -- ++(0.45,0) |- ([yshift=-0.22cm]outer.south west);
+    \draw[arrow] (pt.east) -- (inner.west);
+    \draw[arrow] (inner.east) -- (outer.west);
+    \draw[arrow] (outer.east) -- (ct.west);
+    \draw[gatearrow] (ct.south) |- (gate.east);
+    \draw[gatearrow] (gate.north) -- (outer.south);
+
+    % Enclosing crate boundary boxes
+    \begin{scope}[on background layer]
+        \node[draw=black!35, dashed, rounded corners=4pt, inner sep=7pt, fit=(stdrails)(chaosrails)(splitprf)(dualkdf), label={[font=\scriptsize\bfseries, text=black!70]above:Key Establishment (\texttt{chaos-shield} $\cup$ \texttt{chaos-kem})}] {};
+        \node[draw=black!35, dashed, rounded corners=4pt, inner sep=7pt, fit=(pt)(inner)(outer)(ct)(gate), label={[font=\scriptsize\bfseries, text=black!70]above:64\,KiB \texttt{STREAM} Cascade \& Constant-Time Decrypt Gate (\texttt{chaos-shield} $\cup$ \texttt{chaos-core})}] {};
+    \end{scope}
+\end{tikzpicture}%
+}
+\caption{Architecture and security boundary of \texttt{Shielded v3} (\texttt{chaos-shield}) wrapping \texttt{Pure-Chaos v2} (\texttt{chaos-core}/\texttt{chaos-kem}). Blue blocks denote audited standard primitives; purple blocks denote 100\% pure-chaos crates with zero external crypto dependencies.}
+\label{fig:architecture}
+\end{figure*}
 
 \begin{enumerate}
     \item \textbf{Symmetric Cascade \& Fast-Stream AEAD (\texttt{ShieldAeadSession}):} Following Maurer and Massey's cascade principle~\cite{massey1993cascade}, \texttt{Cascade} mode derives independent subkeys via \texttt{BLAKE3} and \texttt{cnn\_kdf}, inner-encrypts each 64\,KiB chunk with ratcheted \texttt{CNN-v2}, and outer-encrypts/authenticates the result with \texttt{ChaCha20-Poly1305} ($+48$\,B/chunk). On decryption, outer \texttt{Poly1305} verifies authenticity \emph{first} in constant time before a single attacker-controlled byte reaches \texttt{CNN-v2}. \texttt{FastChaCha} mode (\texttt{--fast-stream}) keys \texttt{ChaCha20-Poly1305} with $k_{\text{chacha}} \oplus k_{\text{chaos}}$ ($+16$\,B/chunk) for gigabit multi-GB streaming.
@@ -136,7 +213,7 @@ To combine chaotic algorithmic diversity with formally standardized post-quantum
 \section{Experimental Evaluation (\texttt{1\,KiB}--\texttt{64\,MiB})}
 \label{sec:eval}
 
-All benchmarks were executed in Rust release mode (\texttt{cargo run --release -p chaos-bench -- --max-attack-bits 36}) on Linux x86\_64. Tables~\ref{tab:kem}--\ref{tab:e2e} summarize asymmetric KEM performance, passphrase KDF latency, and end-to-end file encryption scaling across five payload sizes (1\,KiB to 64\,MiB), including \emph{KEM Share (\%)}---the fraction of total encrypt time spent in public-key encapsulation.
+All benchmarks were executed in Rust release mode (\texttt{cargo run --release -p chaos-bench -- --max-attack-bits 36}) on Linux x86\_64. Tables~\ref{tab:kem}--\ref{tab:kdf} summarize asymmetric KEM performance, passphrase KDF latency, and end-to-end file encryption scaling across five payload sizes (1\,KiB to 64\,MiB), including \emph{KEM Share (\%)}---the fraction of total encrypt time spent in public-key encapsulation.
 
 \begin{table*}[t]
 \centering
@@ -199,7 +276,14 @@ All benchmarks were executed in Rust release mode (\texttt{cargo run --release -
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:e2e} illustrates the operational amortization curve cleanly: at 1\,KiB, public-key encapsulation dominates every stack (90.5--99.8\% KEM share); by 64\,MiB, KEM overhead amortizes to $0.02$--$4.31\%$, allowing \texttt{Shielded-Quad-KEM + Fast-ChaCha} to encrypt 64\,MiB in \textbf{52.5\,ms} (1,218\,MiB/s)---within 30\% of classical \texttt{RSA-3072 + AES-GCM} (40.2\,ms) while adding FIPS~203 post-quantum and dual chaotic key-exchange rails. Meanwhile, full dual-cipher \texttt{Shielded-Quad-KEM + Cascade-2map} encrypts 64\,MiB in \textbf{1.91\,s} (33.46\,MiB/s) with both ratcheted chaos and \texttt{ChaCha20-Poly1305} protecting every byte.
+Table~\ref{tab:e2e} and Figure~\ref{fig:scaling} illustrate the operational amortization curve cleanly: at 1\,KiB, public-key encapsulation dominates every stack (90.5--99.8\% KEM share); by 64\,MiB, KEM overhead amortizes to $0.02$--$4.31\%$, allowing \texttt{Shielded-Quad-KEM + Fast-ChaCha} to encrypt 64\,MiB in \textbf{52.5\,ms} (1,218\,MiB/s)---within 30\% of classical \texttt{RSA-3072 + AES-GCM} (40.2\,ms) while adding FIPS~203 post-quantum and dual chaotic key-exchange rails. Meanwhile, full dual-cipher \texttt{Shielded-Quad-KEM + Cascade-2map} encrypts 64\,MiB in \textbf{1.91\,s} (33.46\,MiB/s) with both ratcheted chaos and \texttt{ChaCha20-Poly1305} protecting every byte.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig4_scaling.pdf}
+\caption{End-to-end scaling and asymmetric amortization across payload sizes (1\,KiB--64\,MiB): (a)~log-log encryption latency overlaying the 13 original 2023 Python \texttt{v1} \texttt{.wav} benchmarks~\cite{pfenning2023cnn} against \texttt{Pure-Chaos v2}, \texttt{Shielded v3}, and classical standards; (b)~public-key KEM share of total encrypt time.}
+\label{fig:scaling}
+\end{figure*}
 
 % ============================================================================
 \section{Applicability and Conclusion}

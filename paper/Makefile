@@ -1,6 +1,9 @@
-.PHONY: pdf pdflatex clean
+.PHONY: figures pdf pdflatex clean
 
-pdf: main.tex references.bib
+figures: generate_figures.py ../docs/benchmarks/summary.json
+	uv run --with matplotlib --with numpy python3 generate_figures.py
+
+pdf: main.tex references.bib figures/fig1_attractors.pdf figures/fig2_cryptanalysis.pdf figures/fig4_scaling.pdf
 	tectonic -X compile main.tex
 
 pdflatex: main.tex references.bib
