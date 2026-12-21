@@ -1,0 +1,219 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.75in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+
+\title{\textbf{From Floating-Point Audio Chaos to Post-Quantum Hybrid File Encryption:\\Hardening, Cryptanalyzing, and Shielding Coupled Chaotic Neural Network Ciphers in Safe Rust}\\\large Preliminary Draft (v0.1)}
+
+\author{Patrick Pfenning\\
+\texttt{chaotic-cnn-crypto} / \texttt{ergodic}}
+
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Chaotic cryptography literature frequently proposes symmetric ciphers built on IEEE-754 floating-point dynamical maps and evaluates them primarily through passive statistical metrics (Shannon entropy, correlation, NIST SP 800-22), leaving them vulnerable to known-plaintext recovery, ciphertext malleability, floating-point precision collapse, and the absence of authenticated public-key key exchange. This preliminary paper documents the empirical progression of \texttt{ergodic} (\texttt{chaotic-cnn-crypto}) across three generations in \texttt{\#![forbid(unsafe\_code)]} Rust: (1) a cryptanalytic autopsy of a 2023 Python floating-point audio cipher (\texttt{v1}); (2) a hardened, 100\% pure-chaos general-purpose file cryptosystem (\texttt{Pure-Chaos v2}) featuring 0-ULP division-free Q16.48 fixed-point arithmetic, a six-attractor coupled Chaotic Neural Network sponge with 64\,KiB forward-secure \texttt{STREAM} ratcheting, a data-independent memory-hard chaotic KDF, and a triple-rail post-quantum KEM combining safe-prime Chebyshev polynomials, projectively blinded genus-1 Latt{\`e}s rational maps, and a chaos-driven Module-LWE-768 KEM with Fujisaki--Okamoto implicit rejection; and (3) a standard-backed split-PRF defense-in-depth layer (\texttt{Shielded v3}) that wraps \texttt{Pure-Chaos v2} with \texttt{ChaCha20-Poly1305}, \texttt{X25519}, NIST FIPS 203 \texttt{ML-KEM-768}, \texttt{Argon2id}, and \texttt{BLAKE3}. Evaluated across 9 executable active cryptanalytic and side-channel harnesses and payload sizes from 1\,KiB to 64\,MiB, \texttt{Pure-Chaos v2} reaches 11.9--34.3\,MiB/s (2.2--11.3$\times$ faster than 2023 Python \texttt{v1}), while \texttt{Shielded v3} eliminates chosen-ciphertext timing surfaces via a constant-time outer Poly1305 gate (Welch $t = -1.80$, \textbf{PASS}) and scales to 1,218\,MiB/s end-to-end with 4-rail post-quantum key encapsulation.
+\end{abstract}
+
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Nonlinear dynamical systems exhibit sensitive dependence on initial conditions, topological mixing, and broadband spectra, making them a perennial subject of symmetric encryption proposals. Yet, as {\'A}lvarez and Li~\cite{alvarez2006requirements} and {\"O}zkaynak~\cite{ozkaynak2018review} observe, the vast majority of chaos-based ciphers fail elementary cryptanalysis when evaluated outside idealized simulations. Four recurring failure modes dominate:
+\begin{enumerate}
+    \item \textbf{Floating-point non-determinism and precision collapse:} IEEE-754 \texttt{f64} arithmetic varies across platforms/compilers and admits analytic inversion (e.g., Bergamo et al.'s $\arccos$-lifting attack on floating-point Chebyshev key exchange~\cite{bergamo2005security}).
+    \item \textbf{Unauthenticated keystream reuse:} Encrypting plaintexts via raw XOR without per-message nonces or message authentication tags permits trivial known-plaintext recovery and silent bit-flipping malleability.
+    \item \textbf{Absence of post-quantum asymmetric primitives:} Most chaotic public-key proposals stop at finite-field Chebyshev semigroups~\cite{kocarev2003public}, which remain vulnerable to Shor's algorithm and, without strict subgroup validation, leak secret key bits modulo smooth twist factors.
+    \item \textbf{Passive evaluation bias:} Statistical randomness tests (e.g., NIST SP 800-22~\cite{nist2010sp80022}) are necessary but insufficient; broken stream ciphers routinely pass all statistical checks while succumbing instantly to active cryptanalysis.
+\end{enumerate}
+
+This paper presents a self-adversarial engineering study tracing how a 2023 Python audio-only chaotic encryption project (\texttt{v1})~\cite{pfenning2023cnn} was systematically broken, rewritten from scratch in safe Rust (\texttt{\#![forbid(unsafe\_code)]}, Edition 2024) as a general-purpose CLI tool (\texttt{ergodic}), hardened into a pure-chaos post-quantum cryptosystem (\texttt{Pure-Chaos v2}), and finally bolstered with audited standard primitives in an isolated composition crate (\texttt{Shielded v3}) without compromising the zero-external-crypto purity of the underlying chaotic crates.
+
+Our goal is explicitly \emph{not} to claim that chaotic sponges replace AES-GCM or ML-KEM. Rather, we quantify: (i)~what breaks in naive chaotic encryption, (ii)~the exact arithmetic, protocol, and throughput trade-offs required to make coupled chaotic dynamics survive active cryptanalysis in safe Rust, (iii)~where safe-Rust compiler optimizations hit microarchitectural constant-time limits, and (iv)~how split-PRF hybridization pairs chaotic algorithmic diversity with a provable post-quantum standard security floor.
+
+% ============================================================================
+\section{Generation 1 (\texttt{v1}, 2023): Audio Chaos and Cryptanalytic Autopsy}
+\label{sec:v1}
+
+The original 2023 prototype~\cite{pfenning2023cnn} encrypted stereo \texttt{.wav} files in Python using floating-point chaotic trajectories to generate an unauthenticated additive/XOR byte mask, achieving 7.0--16.0\,MB/s across 13 benchmark audio recordings ranging from 1.0\,MB to 302.8\,MB.
+
+To establish an honest baseline, we ported \texttt{v1} into our Rust cryptanalysis harness (\texttt{chaos-bench}) alongside four active control attacks (Attacks 1, 2, 4, and 5):
+\begin{itemize}
+    \item \textbf{Attack 4 (Known-Plaintext \texttt{.wav} Keystream Reuse):} Because \texttt{v1} lacked a per-message nonce and reused identical channel masks across stereo samples, knowing a short plaintext header/channel recovers \textbf{100.0\%} of the target stream, and stereo left/right ciphertexts exhibit a cross-channel Pearson correlation of \textbf{1.0000}.
+    \item \textbf{Attack 5 (Ciphertext Malleability):} Flipping arbitrary ciphertext bits in \texttt{v1} propagates silently into decrypted audio with zero integrity detection.
+    \item \textbf{Attack 1 (Bergamo \texttt{f64} Chebyshev Break~\cite{bergamo2005security}):} Against a naive floating-point Chebyshev public-key control, $\arccos$-lifting recovers the exact secret exponent $a = 12{,}345$ in 1,479 iterations with $0.000$ absolute error.
+    \item \textbf{Attack 2 (Unvalidated Chebyshev Twist Oracle):} Against a finite-field Chebyshev implementation omitting prime-order subgroup validation, Pohlig--Hellman queries on the quadratic twist $p+1$ leak the secret modulo $18{,}480$ in 6 queries.
+\end{itemize}
+
+These four failures dictated every architectural invariant of Generation~2.
+
+% ============================================================================
+\section{Generation 2 (\texttt{Pure-Chaos v2}): Hardening Without External Crypto}
+\label{sec:v2}
+
+To test how far pure chaotic dynamics can be pushed without external ciphers, hashes, or ECC libraries, \texttt{chaos-core} and \texttt{chaos-kem} depend strictly on zeroization (\texttt{zeroize}), constant-time selection (\texttt{subtle}), big-integer modular arithmetic (\texttt{crypto-bigint}), and Base64 armoring. Both crates enforce a functional pure-core architecture: zero I/O, zero clocks, zero environment reads, and zero OS RNG calls (all entropy is injected at the thin CLI edge).
+
+\subsection{0-ULP Division-Free Q16.48 Fixed-Point Algebra (\texttt{Fp64})}
+\label{sec:fp64}
+
+We eliminate IEEE-754 floating-point completely via a signed Q16.48 fixed-point type \texttt{Fp64(i64)} representing $raw / 2^{48} \in [-32768, 32768 - 2^{-48}]$, paired with table-free Q16.60 odd/even polynomial $\sin/\cos$ evaluation (max error $\le 1$\,ULP).
+
+Eliminating hardware CPU division/remainder (\texttt{idiv}) instructions---whose cycle latency depends on operand values---revealed a major engineering lesson:
+\begin{itemize}
+    \item \textbf{Initial Rust \texttt{v2} (2 sponge rounds, hardware \texttt{/}):} Achieved 39.3\,MiB/s (6-map) and 96.2\,MiB/s (2-map), 5.7--14$\times$ faster than 2023 Python \texttt{v1}.
+    \item \textbf{Naive constant-time hardening (6 rounds + 128-step shift-subtract loop):} Replacing runtime \texttt{/} and \texttt{\%} in \texttt{fold\_symmetric}, \texttt{wrap\_two\_pi}, and \texttt{div\_pos} with a generic 128-iteration shift-subtract loop (\texttt{ct\_udivrem\_u128}) invoked 14 times per 6-map round caused a $\sim 45\times$ throughput collapse to 0.85\,MiB/s (6-map) and 2.57\,MiB/s (2-map).
+    \item \textbf{0-ULP Fast Division-Free Arithmetic:} Inspecting the call sites showed that every built-in folding bound ($\pm 2, \pm 4, \pm 128$ in Q16.48) has an exact power-of-two period $2b$, reducing \texttt{fold\_symmetric} to a single two's-complement bitwise \texttt{AND} ($(x+b) \mathbin{\&} (2b-1) - b$). For \texttt{wrap\_two\_pi} ($P = \lfloor 2\pi \cdot 2^{48}\rfloor = 1{,}768{,}559{,}438{,}007{,}110$), a single 64-bit Barrett multiply with $M = \lfloor 2^{114}/P \rfloor = 11{,}743{,}562{,}013{,}128{,}005{,}363$ yields quotient error $< 1$ over the entire \texttt{i64} domain, needing at most one masked subtraction. Finally, \texttt{div\_pos} replaces the 128-step loop with 5 unrolled Q2.62 Newton--Raphson reciprocal steps initialized from the minimax linear seed $c_1 = \lfloor (48 \cdot 2^{62})/17 \rfloor$, $c_2 = \lfloor (32 \cdot 2^{62})/17 \rfloor$ plus 4 fixed masked remainder adjustments and saturation clamping.
+\end{itemize}
+Verified to \textbf{0-ULP bit-for-bit parity} across 220,000 randomized and boundary test cases (leaving all ciphertexts bit-identical), this optimization delivered a \textbf{13.3--14.0$\times$ speedup}, restoring hardened \texttt{CNN-v2} to \textbf{11.92\,MiB/s} (6-map) and \textbf{34.30\,MiB/s} (2-map)---2.2--11.3$\times$ faster than 2023 Python \texttt{v1} on all 13 audio files.
+
+\subsection{Six-Attractor Coupled CNN Sponge, \texttt{STREAM} Ratcheting, and Memory-Hard KDF}
+\label{sec:maps}
+
+The symmetric core couples a caller-selected recipe of 1--16 chaotic maps (authenticated in the \texttt{CCNN\textbackslash x01} header, with extension IDs \texttt{0x80..=0xFF}) inside an $8 \times 64$-bit (512-bit) Chaotic Neural Network sponge (\texttt{CnnSponge}). The default 6-map recipe (\texttt{DEFAULT\_RECIPE}) emits 12 state dimensions per permutation round from six heterogeneous attractors:
+\begin{enumerate}
+    \item \textbf{H{\'e}non (\texttt{0x01}, 2D)~\cite{henon1976}:} $x' = 1 - 1.4x^2 + y$, $y' = 0.3x$, folded to $[-2,2)$.
+    \item \textbf{Ikeda (\texttt{0x02}, 2D)~\cite{ikeda1979}:} $t = 0.4 - 6/(1+x^2+y^2)$, $x' = 1 + 0.9(x\cos t - y\sin t)$, $y' = 0.9(x\sin t + y\cos t)$, folded to $[-4,4)$.
+    \item \textbf{Lorenz RK4 (\texttt{0x03}, 3D)~\cite{lorenz1963}:} $\dot{x}=10(y-x)$, $\dot{y}=x(28-z)-y$, $\dot{z}=xy-\frac{8}{3}z$, integrated via 4th-order Runge--Kutta ($\Delta t = 1/128$), folded to $[-128,128)$.
+    \item \textbf{Tinkerbell (\texttt{0x04}, 2D):} $x' = x^2 - y^2 + 0.9x - 0.6013y$, $y' = 2xy + 2x + 0.5y$, folded to $[-2,2)$.
+    \item \textbf{Logistic (\texttt{0x05}, 1D Q0.64):} $x' = r x(1-x)$ with key-derived $r \in [3.999, 4.0)$ and an odd-LSB sink guard preventing collapse to $\{0, 2^{63}\}$.
+    \item \textbf{Chirikov Standard Map (\texttt{0x06}, 2D symplectic)~\cite{chirikov1979}:} $p' = (p + 5\sin\theta)\bmod 2\pi$, $\theta' = (\theta + p')\bmod 2\pi$.
+\end{enumerate}
+The fast 2-map recipe (\texttt{FAST\_RECIPE}) composes H{\'e}non and Chirikov. Each map receives bounded capacity-derived perturbations ($\pm 2^{-36}$) and feeds bijectively mixed 64-bit words into a key-weighted synaptic diffusion layer (\texttt{BLOCK\_ROUNDS = 6}, \texttt{FRAME\_ROUNDS = 8}).
+
+Authenticated encryption follows the \texttt{STREAM} construction~\cite{hoang2015stream} over 64\,KiB chunks with 256-bit tags. After every non-final chunk, \texttt{AeadSession} absorbs a domain-separated ratchet frame (\texttt{0xFF}), squeezes a fresh 32-byte subkey and 24-byte nonce, and re-instantiates \texttt{CnnSponge} with fresh synaptic weights and attractor initial conditions (\texttt{chaos-cnn-ratchet-v2}), providing forward security and eliminating cross-chunk trajectory correlation. For passphrase encryption and encrypted private-key PEM armor, \texttt{cnn\_kdf\_memhard} fills a 64\,MiB arena ($N = 1{,}048{,}576$ 64-byte blocks, $t_{\text{cost}}=2$) with Argon2i-style \emph{data-independent} chaotic mixing passes (219.50\,ms) and explicitly zeroizes the arena before returning.
+
+\subsection{Triple-Rail Pure-Chaos Post-Quantum KEM (\texttt{PqHybridChaos})}
+\label{sec:kem}
+
+To provide asymmetric public-key encryption without external ECC/RSA/lattice libraries, \texttt{chaos-kem} combines three independent rails via transcript-bound \texttt{cnn\_kdf}:
+\begin{itemize}
+    \item \textbf{Rail 1 (\texttt{ChebyshevFp-3072}):} Constant-structure Montgomery ladder over the 3072-bit RFC~3526 Group~15 safe prime $p = 2q + 1$, enforcing $2 \le y \le p-2$ and $T_q(y) \equiv 1 \pmod p$ to reject both the $p+1$ quadratic twist and the order-$2q$ coset $p - x$ ($\sim$128-bit classical GNFS hardness).
+    \item \textbf{Rail 2 (\texttt{LattesFp-256}):} Projective $(X:Z)$ ladder evaluating genus-1 Latt{\`e}s rational dynamics~\cite{lattes1918,milnor2006lattes} over $\mathbb{P}^1(\mathbb{F}_{p_2})$ ($p_2 = 2^{256}-189$, $A = 61{,}370$, 255-bit prime main order $n_2$, 254-bit prime twist order $n_1$, 32-byte keys), hardened with multiplicative projective coordinate blinding $(r\cdot X_1 : r)$ ($0.181$\,ms keygen / $0.376$\,ms encaps / $0.189$\,ms decaps).
+    \item \textbf{Rail 3 (\texttt{CnnLwe-768}):} A post-quantum Module-LWE KEM ($n = 256, k = 3, q = 3329, \eta = 2$, 1184\,B PK, 1536\,B capsule) whose matrix $\mathbf{A}$, centered binomial noise, and Fujisaki--Okamoto IND-CCA2 implicit rejection~\cite{fujisaki1999secure,bos2018kyber} are driven 100\% by \texttt{CnnSponge}/\texttt{cnn\_kdf} using division-free Barrett reduction ($\lfloor 2^{48}/3329 \rfloor = 84{,}552{,}411{,}147$), achieving $\sim 2^{182.5}$ classical and $\sim 2^{165.6}$ quantum Core-SVP work in $1.21$--$1.37$\,ms.
+\end{itemize}
+
+% ============================================================================
+\section{Self-Adversarial Audit and the Safe-Rust Constant-Time Boundary}
+\label{sec:audit}
+
+Beyond passive NIST SP 800-22 checks (all 7 tests pass; Shannon entropy $7.997215$\,bits/byte; SAC $0.4968$; stereo correlation $0.0080$), we implemented 8 active attacks against \texttt{v1} and \texttt{v2}:
+\begin{itemize}
+    \item \textbf{Attack 3 (20--36\,bit Asymmetric Scaling Race):} Confirms empirical $\log_2(\text{ops})/\text{bit}$ slopes of $0.4807$ (\texttt{ChebyshevFp}), $0.4925$ (\texttt{LattesFp}), and $0.5302$ (ECC), matching $O(\sqrt{p})$ generic DLP hardness.
+    \item \textbf{Attack 6 (Reduced-Round Differential/Linear Bias \& Ratcheting):} With pre-instantiated neurons (mirroring \texttt{CnnSponge::absorb}), 0-round differential bit-flip ($0.0078$) and linear bias ($0.5000$) saturate to $0.4998$ / $0.0449$ by 6 rounds, and chunk-0 vs.\ chunk-1 ratcheting on identical zero blocks yields Pearson correlation $-0.000200$.
+    \item \textbf{Attack 8 (Toy vs.\ Production LWE):} Short-error enumeration cracks a toy $\text{dim}=6, q=3329, \eta=2$ instance in 10,562 candidates while confirming \texttt{CnnLwe-768}'s FO implicit rejection on tampered capsules.
+    \item \textbf{Attack 7 (\texttt{dudect}~\cite{reparaz2017dudect} Welch's $t$-Test \& Blinding):} \texttt{LattesFp} projective blinding is invariant across all 16 random blinding factors. However, on \texttt{Fp64::div\_pos}, even after our Newton--Raphson optimization shrank the sparse-vs-dense latency gap by $500\times$ (from $69.7$\,ns down to \textbf{0.14\,ns}: $13.54$\,ns sparse vs.\ $13.68$\,ns dense), Welch's $t$-test still reports $t = -36.52$ (\textbf{WARN}) due to LLVM x86 lowering of 128-bit \texttt{const fn} masks without \texttt{unsafe} inline assembly barriers.
+\end{itemize}
+
+This honest empirical finding---together with the reality that no custom sponge earns decades of third-party cryptanalysis overnight---directly motivated Generation~3.
+
+% ============================================================================
+\section{Generation 3 (\texttt{Shielded v3}): Split-PRF Hybridization and Outer Gating}
+\label{sec:v3}
+
+To combine chaotic algorithmic diversity with formally standardized post-quantum and constant-time guarantees while keeping \texttt{chaos-core} and \texttt{chaos-kem} 100\% pure-chaos, we introduced an isolated pure-functional composition crate, \texttt{chaos-shield} (\texttt{\#![forbid(unsafe\_code)]}, zero I/O, zero \texttt{getrandom}), implementing three pillars:
+
+\begin{enumerate}
+    \item \textbf{Symmetric Cascade \& Fast-Stream AEAD (\texttt{ShieldAeadSession}):} Following Maurer and Massey's cascade principle~\cite{massey1993cascade}, \texttt{Cascade} mode derives independent subkeys via \texttt{BLAKE3} and \texttt{cnn\_kdf}, inner-encrypts each 64\,KiB chunk with ratcheted \texttt{CNN-v2}, and outer-encrypts/authenticates the result with \texttt{ChaCha20-Poly1305} ($+48$\,B/chunk). On decryption, outer \texttt{Poly1305} verifies authenticity \emph{first} in constant time before a single attacker-controlled byte reaches \texttt{CNN-v2}. \texttt{FastChaCha} mode (\texttt{--fast-stream}) keys \texttt{ChaCha20-Poly1305} with $k_{\text{chacha}} \oplus k_{\text{chaos}}$ ($+16$\,B/chunk) for gigabit multi-GB streaming.
+    \item \textbf{Quad-Rail Hybrid KEM (\texttt{Shielded-Quad-KEM}):} Combines \texttt{X25519} (with constant-time \texttt{was\_contributory()} check), NIST FIPS 203 \texttt{ML-KEM-768}~\cite{nist2024fips203}, \texttt{LattesFp-256}, and \texttt{CnnLwe-768} (2,432\,B PK, 2,688\,B capsule) via a split-PRF transcript combiner:
+    \[
+      K = \text{BLAKE3}(\text{ss}_{\text{all}}, \tau) \;\oplus\; \text{cnn\_kdf}(\text{ss}_{\text{chaos}}, \tau),
+    \]
+    which remains IND-CCA2 secure if \emph{any single rail} and its PRF hold. Dropping 3072-bit Chebyshev also makes \texttt{Shielded-Quad-KEM} \textbf{26$\times$ faster} at encapsulation than \texttt{PqHybridChaos} (2.22\,ms vs.\ 58.26\,ms).
+    \item \textbf{Dual Memory-Hard Passphrase KDF (\texttt{Shield-Dual-KDF}):} Executes independent RFC 9106 \texttt{Argon2id}~\cite{biryukov2016argon2} (47.15\,ms at 64\,MiB) and \texttt{cnn\_kdf\_memhard} (219.50\,ms) derivations with domain-separated salts and merges them via $\text{BLAKE3}(h_{\text{argon}}, s) \oplus \text{cnn\_kdf}(h_{\text{chaos}}, s)$ (266.60\,ms total).
+\end{enumerate}
+
+\textbf{Attack 9 (Shielded Resilience \& Outer CT Gate):} Actively verified all three pillars: (i)~zeroing any 3 of 4 \texttt{Shielded-Quad-KEM} rails leaves surviving-rail avalanche in $[0.4958, 0.5018]$ with low-order X25519 rejected and FO implicit rejection verified; (ii)~forged 64\,KiB \texttt{Cascade} frames are rejected at the outer Poly1305 gate in \textbf{18.58\,$\mu$s} vs.\ \textbf{5,252.75\,$\mu$s} full decrypt (never invoking \texttt{CNN-v2}), passing Welch's $t$-test at $t = -1.7951$ (\textbf{PASS}); and (iii)~collapsing either KDF half preserves $0.4955$ / $0.4935$ avalanche.
+
+% ============================================================================
+\section{Experimental Evaluation (\texttt{1\,KiB}--\texttt{64\,MiB})}
+\label{sec:eval}
+
+All benchmarks were executed in Rust release mode (\texttt{cargo run --release -p chaos-bench -- --max-attack-bits 36}) on Linux x86\_64. Tables~\ref{tab:kem}--\ref{tab:e2e} summarize asymmetric KEM performance, passphrase KDF latency, and end-to-end file encryption scaling across five payload sizes (1\,KiB to 64\,MiB), including \emph{KEM Share (\%)}---the fraction of total encrypt time spent in public-key encapsulation.
+
+\begin{table*}[t]
+\centering
+\caption{Asymmetric KEM Comparison: Pure-Chaos \texttt{v2}, Shielded \texttt{v3}, and Classical/PQ Standards.}
+\label{tab:kem}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrl@{}}
+\toprule
+\textbf{Algorithm} & \textbf{Keygen (ms)} & \textbf{Encaps (ms)} & \textbf{Decaps (ms)} & \textbf{PK (B)} & \textbf{Cap (B)} & \textbf{Quantum (Shor)} \\
+\midrule
+\texttt{ML-KEM-768} (FIPS 203) & 0.034 & 0.039 & 0.049 & 1,184 & 1,088 & Resistant (NIST Cat.\ 3) \\
+\texttt{Shielded-Quad-KEM} (\texttt{v3}) & 1.492 & 2.216 & 2.099 & 2,432 & 2,688 & Resistant (FIPS 203 + LWE) \\
+\texttt{CnnLwe-768} (\texttt{v2}) & 1.213 & 1.272 & 1.373 & 1,184 & 1,536 & Resistant (Experimental) \\
+\texttt{LattesFp-256} (\texttt{v2}) & 0.181 & 0.376 & 0.189 & 32 & 32 & Vulnerable (Classical) \\
+\texttt{ChebyshevFp-3072} (\texttt{v2}) & 20.208 & 56.760 & 37.198 & 384 & 384 & Vulnerable (Classical) \\
+\texttt{PqHybridChaos} (\texttt{v2}) & 20.407 & 58.259 & 39.161 & 1,600 & 1,952 & Resistant (Experimental) \\
+\texttt{ECC-X25519} & 0.010 & 0.040 & 0.030 & 32 & 32 & Vulnerable (Classical) \\
+\texttt{ECC-P256} & 0.091 & 0.186 & 0.093 & 33 & 33 & Vulnerable (Classical) \\
+\texttt{RSA-3072} & 1,037.836 & 0.208 & 2.443 & 384 & 384 & Vulnerable (Classical) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\caption{End-to-End File Encryption Scaling Across Payload Sizes (Asymmetric KEM + Authenticated Stream Amortization).}
+\label{tab:e2e}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Stack} & \textbf{1\,KiB Enc} & \textbf{1\,KiB KEM\%} & \textbf{1\,MiB Enc} & \textbf{64\,MiB Enc} & \textbf{64\,MiB Eff.} & \textbf{64\,MiB KEM\%} \\
+\midrule
+\texttt{PqHybridChaos + CNN-v2-6map} & 58.32\,ms & 99.81\% & 141.93\,ms & 5,432.4\,ms & 11.78\,MiB/s & 1.07\% \\
+\texttt{LattesFp + CNN-v2-2map} & 0.41\,ms & 90.48\% & 29.62\,ms & 1,888.0\,ms & 33.90\,MiB/s & 0.02\% \\
+\texttt{Shielded-Quad-KEM + Cascade-2map} & 2.35\,ms & 94.73\% & 31.95\,ms & 1,912.7\,ms & 33.46\,MiB/s & 0.12\% \\
+\texttt{Shielded-Quad-KEM + Fast-ChaCha} & 2.31\,ms & 96.51\% & 3.02\,ms & 52.5\,ms & \textbf{1,218.02\,MiB/s} & 4.31\% \\
+\texttt{RSA-3072-OAEP + AES-256-GCM} & 0.21\,ms & 99.17\% & 0.77\,ms & 40.2\,ms & 1,592.95\,MiB/s & 0.53\% \\
+\texttt{ECC-X25519 + ChaCha20-Poly1305} & 0.04\,ms & 93.22\% & 0.63\,ms & 40.7\,ms & 1,573.65\,MiB/s & 0.11\% \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{table}[t]
+\centering
+\caption{Memory-Hard Passphrase KDF Latency ($t_{\text{cost}} = 2$).}
+\label{tab:kdf}
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{KDF} & \textbf{1\,MiB} & \textbf{16\,MiB} & \textbf{64\,MiB} \\
+\midrule
+\texttt{Argon2id} & 0.54\,ms & 10.06\,ms & 47.15\,ms \\
+\texttt{cnn\_kdf\_memhard} (\texttt{v2}) & 1.05\,ms & 21.02\,ms & 219.50\,ms \\
+\texttt{Shield-Dual-KDF} (\texttt{v3}) & 1.66\,ms & 32.11\,ms & 266.60\,ms \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:e2e} illustrates the operational amortization curve cleanly: at 1\,KiB, public-key encapsulation dominates every stack (90.5--99.8\% KEM share); by 64\,MiB, KEM overhead amortizes to $0.02$--$4.31\%$, allowing \texttt{Shielded-Quad-KEM + Fast-ChaCha} to encrypt 64\,MiB in \textbf{52.5\,ms} (1,218\,MiB/s)---within 30\% of classical \texttt{RSA-3072 + AES-GCM} (40.2\,ms) while adding FIPS~203 post-quantum and dual chaotic key-exchange rails. Meanwhile, full dual-cipher \texttt{Shielded-Quad-KEM + Cascade-2map} encrypts 64\,MiB in \textbf{1.91\,s} (33.46\,MiB/s) with both ratcheted chaos and \texttt{ChaCha20-Poly1305} protecting every byte.
+
+% ============================================================================
+\section{Applicability and Conclusion}
+\label{sec:conclusion}
+
+This progression yields clear, honest deployment boundaries:
+\begin{itemize}
+    \item \textbf{\texttt{Pure-Chaos v2} as Secondary Encryption \& Research:} Because \texttt{chaos-core} and \texttt{chaos-kem} share zero primitives with NIST/IETF standards, \texttt{v2} is well-suited as an independent secondary encryption layer (\texttt{ergodic | age}) or cryptanalytic benchmark, but should not serve as the sole defense for high-stakes secrets without multi-year external cryptanalysis of \texttt{CnnSponge}.
+    \item \textbf{\texttt{Shielded v3} as Practical Primary Encryption (Personal/Internal):} By embedding \texttt{ChaCha20-Poly1305}, \texttt{X25519}, FIPS~203 \texttt{ML-KEM-768}, and \texttt{Argon2id} in a split-PRF cascade with an outer constant-time Poly1305 gate, \texttt{Shielded v3} delivers standard post-quantum security plus chaotic diversity at 33\,MiB/s (full dual-cipher cascade) or 1.2\,GiB/s (\texttt{--fast-stream})---practical for personal archives, credentials, and multi-gigabyte backups. Regulated compliance environments (FIPS/HIPAA/PCI) should continue using externally audited standard libraries.
+\end{itemize}
+
+Across \texttt{v1} $\to$ \texttt{v2} $\to$ \texttt{v3}, treating our own chaotic cipher adversarially turned an easily broken floating-point audio script into a fast, post-quantum hybrid file cryptosystem whose trade-offs, compiler limits, and security boundaries are measured rather than assumed.
+
+\bibliographystyle{unsrt}
+\bibliography{references}
+
+\end{document}

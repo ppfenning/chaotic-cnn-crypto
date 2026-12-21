@@ -7,3 +7,14 @@ target/
 .DS_Store
 
 docs/superpowers/
+
+# LaTeX build intermediates (keep paper/main.pdf tracked)
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.synctex.gz
+paper/*.toc
