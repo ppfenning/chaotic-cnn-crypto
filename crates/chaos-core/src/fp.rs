@@ -56,6 +56,23 @@ const C10: i128 = -317_714_259_426;
 const C12: i128 = 2_406_926_208;
 const C14: i128 = -13_224_869;
 
+/// Exact `TWO_PI` raw magnitude as `u64` (`1_768_559_438_007_110`).
+const TWO_PI_U64: u64 = 1_768_559_438_007_110;
+/// Exact Barrett reciprocal multiplier `floor(2^114 / TWO_PI_U64)`.
+const TWO_PI_BARRETT_MUL: u64 = 11_743_562_013_128_005_363;
+/// Minimax linear reciprocal seed constants in Q2.62 for `[0.5, 1.0)`:
+/// `NR_C1 = floor((48 << 62) / 17)`, `NR_C2 = floor((32 << 62) / 17)`.
+const NR_C1: u64 = 13_019_884_716_252_645_849;
+const NR_C2: u64 = 8_679_923_144_168_430_566;
+
+#[inline]
+const fn nr_step_q62(d_norm: u128, x: u64) -> u64 {
+    let x128 = x as u128;
+    let ux = (d_norm * x128) >> 64;
+    let err = (1_u128 << 63).wrapping_sub(ux);
+    ((x128 * err) >> 62) as u64
+}
+
 #[inline]
 const fn saturate_i128_to_i64(value: i128) -> i64 {
     if value > i64::MAX as i128 {
@@ -174,26 +191,70 @@ impl Fp64 {
     }
 
     /// Q16.48 division by a positive denominator, clamping `pos_den` to raw `>= 1`.
+    ///
+    /// Uses 5 unrolled Q2.62 Newton-Raphson reciprocal multiplies with 3 fixed
+    /// arithmetic-masked adjustments for 0-ULP exact parity with truncating
+    /// integer division and zero `/` or `%` instructions.
     #[inline]
     pub const fn div_pos(self, pos_den: Self) -> Self {
-        let is_pos = (pos_den.0 > 0) as u128;
-        let pos_mask = 0_u128.wrapping_sub(is_pos);
-        let den = ((pos_den.0 as u128) & pos_mask) | (1_u128 & !pos_mask);
+        let is_pos = (pos_den.0 > 0) as u64;
+        let pos_mask = 0_u64.wrapping_sub(is_pos);
+        let den = 1_u64.wrapping_add((pos_den.0 as u64).wrapping_sub(1) & pos_mask);
 
-        let scaled = (self.0 as i128) << Self::FRAC_BITS;
-        let is_neg = ((scaled >> 127) as u128) & 1;
-        let neg_mask = 0_u128.wrapping_sub(is_neg);
-        let abs_scaled = ((scaled as u128) ^ neg_mask).wrapping_sub(neg_mask);
+        let is_neg = ((self.0 >> 63) as u64) & 1;
+        let neg_mask = 0_u64.wrapping_sub(is_neg);
+        let abs_self = ((self.0 as u64) ^ neg_mask).wrapping_sub(neg_mask);
+        let abs_scaled = (abs_self as u128) << Self::FRAC_BITS;
 
-        let (abs_q, _) = ct_udivrem_u128(abs_scaled, den);
-        let signed_q = ((abs_q ^ neg_mask).wrapping_sub(neg_mask)) as i128;
-        Self(saturate_i128_to_i64(signed_q))
+        let den_u128 = den as u128;
+        let den_lim = den_u128 << 63;
+        let (_, sat_borrow) = abs_scaled.overflowing_sub(den_lim);
+        let sat = 1_u64 ^ (sat_borrow as u64);
+        let sat_mask128 = 0_u128.wrapping_sub(sat as u128);
+        let clamped_num = abs_scaled
+            .wrapping_add(den_lim.wrapping_sub(1).wrapping_sub(abs_scaled) & sat_mask128);
+
+        let s = den.leading_zeros();
+        let d_norm = (den << s) as u128;
+        let x0 = NR_C1.wrapping_sub((((NR_C2 as u128) * d_norm) >> 64) as u64);
+        let x1 = nr_step_q62(d_norm, x0);
+        let x2 = nr_step_q62(d_norm, x1);
+        let x3 = nr_step_q62(d_norm, x2);
+        let x4 = nr_step_q62(d_norm, x3);
+        let x5 = nr_step_q62(d_norm, x4);
+
+        let num_lo = clamped_num as u64 as u128;
+        let num_hi = clamped_num >> 64;
+        let x128 = x5 as u128;
+        let prod_lo = num_lo * x128;
+        let prod_hi = (num_hi * x128).wrapping_add(prod_lo >> 64);
+        let w = (prod_hi << 1) | ((prod_lo >> 63) & 1);
+        let q0 = (w >> (63 - s)) as u64;
+
+        let (_, under_borrow1) = clamped_num.overflowing_sub((q0 as u128) * den_u128);
+        let q1 = q0.wrapping_sub(under_borrow1 as u64);
+        let (_, under_borrow2) = clamped_num.overflowing_sub((q1 as u128) * den_u128);
+        let q2 = q1.wrapping_sub(under_borrow2 as u64);
+        let (_, over_borrow1) = clamped_num.overflowing_sub(((q2 as u128) + 1) * den_u128);
+        let q3 = q2.wrapping_add(1_u64 ^ (over_borrow1 as u64));
+        let (_, over_borrow2) = clamped_num.overflowing_sub(((q3 as u128) + 1) * den_u128);
+        let q4 = q3.wrapping_add(1_u64 ^ (over_borrow2 as u64));
+
+        let sat_mask64 = 0_u64.wrapping_sub(sat);
+        let abs_q = q4.wrapping_add((1_u64 << 63).wrapping_sub(q4) & sat_mask64);
+        let max_mag = ((1_u64 << 63) - 1).wrapping_add(is_neg);
+        let (_, cap_borrow) = max_mag.overflowing_sub(abs_q);
+        let cap_mask = 0_u64.wrapping_sub(cap_borrow as u64);
+        let clamped_mag = abs_q.wrapping_add(max_mag.wrapping_sub(abs_q) & cap_mask);
+        let signed = (clamped_mag ^ neg_mask).wrapping_sub(neg_mask) as i64;
+        Self(signed)
     }
 
     /// Deterministic symmetric basin folding into `[-bound, bound)`.
     ///
     /// Values already in `[-bound, bound)` are returned unchanged.
-    /// Returns `0` if `bound <= 0`.
+    /// Returns `0` if `bound <= 0`. Uses a 1-cycle bitmask when `2 * bound`
+    /// is a power of two (all built-in map bounds).
     #[inline]
     pub const fn fold_symmetric(self, bound: Self) -> Self {
         if bound.0 <= 0 {
@@ -202,15 +263,33 @@ impl Fp64 {
         let b = bound.0 as i128;
         let period = (b as u128) << 1;
         let shifted = (self.0 as i128) + b;
-        let wrapped = ct_rem_euclid_i128(shifted, period) - b;
-        Self(wrapped as i64)
+        let rem = if period.is_power_of_two() {
+            ((shifted as u128) & (period - 1)) as i128
+        } else {
+            ct_rem_euclid_i128(shifted, period)
+        };
+        Self((rem - b) as i64)
     }
 
     /// Reduce an angle modulo `TWO_PI` into `[0, TWO_PI)`.
+    ///
+    /// Uses single-multiply 64-bit Barrett reduction (`floor(2^114 / TWO_PI)`)
+    /// with 0-ULP exact parity across the entire `i64` range.
     #[inline]
     pub const fn wrap_two_pi(self) -> Self {
-        let period = Self::TWO_PI.0 as u128;
-        let wrapped = ct_rem_euclid_i128(self.0 as i128, period);
+        let is_neg = ((self.0 >> 63) as u64) & 1;
+        let neg_mask = 0_u64.wrapping_sub(is_neg);
+        let abs_x = ((self.0 as u64) ^ neg_mask).wrapping_sub(neg_mask);
+
+        let q_hat = (((abs_x as u128) * (TWO_PI_BARRETT_MUL as u128)) >> 114) as u64;
+        let r0 = abs_x.wrapping_sub(q_hat.wrapping_mul(TWO_PI_U64));
+        let (_, ge_borrow) = r0.overflowing_sub(TWO_PI_U64);
+        let ge_mask = 0_u64.wrapping_sub(1_u64 ^ (ge_borrow as u64));
+        let r = r0.wrapping_sub(TWO_PI_U64 & ge_mask);
+
+        let r_nz = ((r | r.wrapping_neg()) >> 63) & 1;
+        let flip_mask = neg_mask & 0_u64.wrapping_sub(r_nz);
+        let wrapped = r.wrapping_add(TWO_PI_U64.wrapping_sub(r).wrapping_sub(r) & flip_mask);
         Self(wrapped as i64)
     }
 
