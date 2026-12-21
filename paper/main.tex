@@ -34,7 +34,7 @@
 \maketitle
 
 \begin{abstract}
-Chaotic cryptography proposals frequently build symmetric ciphers on IEEE-754 floating-point maps and evaluate them only with passive statistical suites (Shannon entropy, correlation, NIST SP 800-22). Outside idealized simulations, these designs routinely succumb to known-plaintext recovery, ciphertext malleability, precision collapse, and broken key exchange. This paper documents the self-adversarial evolution of \texttt{ergodic} (\texttt{chaotic-cnn-crypto}) across three generations in safe Rust. First, we perform a cryptanalytic autopsy of a 2023 Python floating-point audio cipher (\texttt{v1}). Second, we engineer a 100\% pure-chaos general-purpose file cryptosystem (\texttt{Pure-Chaos v2}) combining 0-ULP division-free Q16.48 fixed-point arithmetic, a six-attractor Chaotic Neural Network sponge with 64\,KiB intra-stream \texttt{STREAM} ratcheting, a data-independent memory-hard KDF, and a triple-rail post-quantum KEM (safe-prime Chebyshev, projectively blinded genus-1 Latt{\`e}s maps, and a chaos-driven Module-LWE-768 KEM with Fujisaki--Okamoto implicit rejection). Third, when microarchitectural timing tests expose a safe-Rust constant-time boundary, we wrap \texttt{v2} in a standard-backed split-PRF layer (\texttt{Shielded v3}) pairing \texttt{ChaCha20-Poly1305}, \texttt{X25519}, FIPS~203 \texttt{ML-KEM-768}, \texttt{Argon2id}, and \texttt{BLAKE3}. Across 9 executable active cryptanalytic harnesses and 1\,KiB--64\,MiB payloads, \texttt{Pure-Chaos v2} reaches 11.9\,MiB/s (6-map, projecting 0.75--3.9$\times$ Python \texttt{v1}) to 34.3\,MiB/s (2-map, projecting 2.2--11.3$\times$ Python \texttt{v1}), while \texttt{Shielded v3} blocks untrusted chosen-ciphertext timing oracles via an outer constant-time Poly1305 gate (1\,KiB forgery Welch $t = -1.80$, \textbf{PASS}) and scales to 1,218\,MiB/s end-to-end with 4-rail post-quantum key encapsulation.
+Chaotic cryptography proposals frequently build symmetric ciphers on IEEE-754 floating-point maps and evaluate them only with passive statistical suites (Shannon entropy, correlation, NIST SP 800-22). Outside idealized simulations, these designs routinely succumb to known-plaintext recovery, ciphertext malleability, precision collapse, and broken key exchange. This paper documents the self-adversarial evolution of \texttt{ergodic} (\texttt{chaotic-cnn-crypto}) across three generations in safe Rust. First, we perform a cryptanalytic autopsy of a 2023 Python floating-point audio cipher (\texttt{v1}). Second, we engineer a 100\% pure-chaos general-purpose file cryptosystem (\texttt{Pure-Chaos v2}) combining 0-ULP division-free Q16.48 fixed-point arithmetic, a six-attractor Chaotic Neural Network sponge with 64\,KiB intra-stream \texttt{STREAM} ratcheting, a data-independent memory-hard KDF, and a triple-rail post-quantum KEM (safe-prime Chebyshev, projectively blinded genus-1 Latt{\`e}s maps, and a chaos-driven Module-LWE-768 KEM with Fujisaki--Okamoto implicit rejection). Third, when microarchitectural timing tests expose a safe-Rust constant-time boundary, we wrap \texttt{v2} in a standard-backed split-PRF layer (\texttt{Shielded v3}) pairing \texttt{ChaCha20-Poly1305}, \texttt{X25519}, FIPS~203 \texttt{ML-KEM-768}, \texttt{Argon2id}, and \texttt{BLAKE3}. Across 9 executable active cryptanalytic harnesses and 1\,KiB--64\,MiB payloads, \texttt{Pure-Chaos v2} reaches 11.9\,MiB/s (6-map, projecting 0.75--3.9$\times$ Python \texttt{v1}) to 34.3\,MiB/s (2-map, projecting 2.2--11.3$\times$ Python \texttt{v1}), while \texttt{Shielded v3} blocks untrusted chosen-ciphertext timing oracles via an outer constant-time Poly1305 gate (1\,KiB forgery Welch $t = -1.82$, \textbf{PASS}) and scales to 1,218\,MiB/s end-to-end with 4-rail post-quantum key encapsulation.
 \end{abstract}
 
 % ============================================================================
@@ -138,16 +138,16 @@ To provide asymmetric public-key encryption without external ECC, RSA, or lattic
 
 Beyond passive NIST SP 800-22 checks (all 7 tests pass; Shannon entropy $7.997215$\,bits/byte; SAC $0.4968$; stereo correlation $0.0080$), we implemented four active verification attacks against \texttt{v2} (Attacks~3, 6, 8, and 7 in \texttt{chaos-bench}; Figure~\ref{fig:cryptanalysis}):
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \centering
-\includegraphics[width=\columnwidth]{figures/fig2_cryptanalysis.pdf}
-\caption{Active cryptanalytic verification: (a)~Attack~3 empirical $O(2^{b/2})$ BSGS DLP scaling across 20--36\,bit prime fields vs.\ Attack~1's floating-point Bergamo $\arccos$-lifting break; (b)~Attack~6 reduced-round \texttt{CnnSponge} sampled differential bit-flip saturation and 32-mask linear bias decay up to \mbox{\texttt{BLOCK\_ROUNDS = 6}}.}
+\includegraphics[width=\textwidth]{figures/fig2_cryptanalysis.pdf}
+\caption{Active cryptanalytic verification: (a)~Attack~3 log-scale crack operations across 20--36\,bit moduli vs.\ toy RSA trial division and Attack~1's floating-point Bergamo $\arccos$-lifting break (1,479 iters); (b)~normalized DLP factor ($\text{ops}/2^{b/2}$) separating \texttt{ChebyshevFp}, \texttt{LattesFp}, and \texttt{ECC} around $1.0\cdot 2^{b/2}$; (c)~Attack~6 reduced-round \texttt{CnnSponge} sampled differential bit-flip saturation and 32-mask linear bias decay up to \mbox{\texttt{BLOCK\_ROUNDS = 6}}.}
 \label{fig:cryptanalysis}
-\end{figure}
+\end{figure*}
 
 \begin{itemize}
-    \item \textbf{Attack 3 (20--36\,bit Asymmetric Scaling Race; Figure~\ref{fig:cryptanalysis}a):} Confirms empirical $\log_2(\text{ops})/\text{bit}$ slopes of $0.4807$ (\texttt{ChebyshevFp}), $0.4925$ (\texttt{LattesFp}), and $0.5302$ (ECC), matching $O(\sqrt{p})$ generic DLP hardness.
-    \item \textbf{Attack 6 (Reduced-Round Differential/Linear Bias \& Ratcheting; Figure~\ref{fig:cryptanalysis}b):} With pre-instantiated neurons (mirroring \texttt{CnnSponge::absorb}), sampled 1-bit differential bit-flip ($0.0078$) and 32-mask linear bias ($0.5000$) saturate to $0.4998$ / $0.0449$ by 6 rounds, and chunk-0 vs.\ chunk-1 ratcheting on identical zero blocks yields Pearson correlation $-0.000200$.
+    \item \textbf{Attack 3 (20--36\,bit Asymmetric Scaling Race; Figure~\ref{fig:cryptanalysis}a--b):} Confirms empirical $\log_2(\text{ops})/\text{bit}$ slopes of $0.4807$ (\texttt{ChebyshevFp}), $0.4925$ (\texttt{LattesFp}), and $0.5302$ (ECC), matching $O(\sqrt{p})$ generic DLP hardness.
+    \item \textbf{Attack 6 (Reduced-Round Differential/Linear Bias \& Ratcheting; Figure~\ref{fig:cryptanalysis}c):} With pre-instantiated neurons (mirroring \texttt{CnnSponge::absorb}), sampled 1-bit differential bit-flip ($0.0078$) and 32-mask linear bias ($0.5000$) saturate to $0.4998$ / $0.0449$ by 6 rounds, and chunk-0 vs.\ chunk-1 ratcheting on identical zero blocks yields Pearson correlation $-0.000200$.
     \item \textbf{Attack 8 (Toy vs.\ Production LWE):} Short-error enumeration cracks a toy $\text{dim}=6, q=3329, \eta=2$ instance in 10,562 candidates while confirming \texttt{CnnLwe-768}'s FO implicit rejection on tampered capsules.
     \item \textbf{Attack 7 (\texttt{dudect}~\cite{reparaz2017dudect} Welch's $t$-Test \& Blinding):} \texttt{LattesFp} projective blinding is output-invariant across all 16 distinct blinding factors. However, on \texttt{Fp64::div\_pos}, even after our Newton--Raphson optimization shrank the sparse-vs.-dense latency gap by $500\times$ (from $69.7$\,ns down to \textbf{0.14\,ns}: $13.54$\,ns sparse vs.\ $13.68$\,ns dense), Welch's $t$-test ($n=500$ batches of 64 calls per class via \texttt{Instant}, 5\% top-trimmed) still reports $t = -36.52$ (\textbf{WARN}). This residual is consistent with LLVM \texttt{x86\_64} lowering of 128-bit integer masks (e.g., \texttt{X86CmovConverter}) or sub-cycle microarchitectural operand effects when inline assembly barriers are disallowed. (Additionally, \texttt{Fp64::sin\_cos} and \texttt{saturate\_i128\_to\_i64} retain source-level branches on secret map coordinates, further motivating Generation~3.)
 \end{itemize}
@@ -185,7 +185,7 @@ This honest empirical finding---together with the reality that no custom sponge 
     \node[plainbox, text width=1.6cm, right=0.42cm of outer] (ct) {\textbf{Ciphertext}\\ + Outer Tag};
 
     % Decrypt Gate Callout
-    \node[gatebox, text width=8.7cm, below=0.52cm of $(inner.south)!0.5!(outer.south)$] (gate) {\textbf{Decrypt Outer Constant-Time Gate:} Verify outer \texttt{Poly1305} \emph{first} --- forged 64\,KiB frames rejected in \textbf{18.6\,$\mu$s} (1\,KiB forgery Welch $t = -1.80$, \textbf{PASS}); untrusted bytes \textbf{never} reach \texttt{CNN-v2} / \texttt{Fp64::div\_pos}.};
+    \node[gatebox, text width=8.7cm, below=0.52cm of $(inner.south)!0.5!(outer.south)$] (gate) {\textbf{Decrypt Outer Constant-Time Gate:} Verify outer \texttt{Poly1305} \emph{first} --- forged 64\,KiB frames rejected in \textbf{20.1\,$\mu$s} (1\,KiB forgery Welch $t = -1.82$, \textbf{PASS}); untrusted bytes \textbf{never} reach \texttt{CNN-v2} / \texttt{Fp64::div\_pos}.};
 
     % Flow arrows
     \draw[arrow] (splitprf.east) -- node[above, font=\scriptsize] {$K$} ++(0.45,0) |- (inner.south west);
@@ -223,12 +223,6 @@ To pair chaotic algorithmic diversity with standardized post-quantum and constan
     \item \textbf{Dual Memory-Hard Passphrase KDF (\texttt{Shield-Dual-KDF}):} Executes independent RFC 9106 \texttt{Argon2id}~\cite{biryukov2016argon2} and \texttt{cnn\_kdf\_memhard} derivations with domain-separated salts and strictly disjoint outputs merged via $\mathrm{BLAKE3}(h_{\text{argon}}, s) \oplus \mathrm{cnn\_kdf}(h_{\text{chaos}}, s)$ (Table~\ref{tab:kdf}).
 \end{enumerate}
 
-\paragraph{Attack 9 (Shielded Resilience \& Outer CT Gate).} This harness actively validates all three pillars: (i)~zeroing any 3 of 4 \texttt{Shielded-Quad-KEM} rails leaves surviving-rail avalanche in $[0.4958, 0.5018]$ with low-order X25519 rejected and FO implicit rejection verified; (ii)~forged 64\,KiB \texttt{Cascade} frames are rejected at the outer Poly1305 gate in \textbf{18.58\,$\mu$s} vs.\ \textbf{5,252.75\,$\mu$s} full decrypt (never invoking \texttt{CNN-v2}), and an interleaved Welch's $t$-test on sparse-vs.-dense 1\,KiB forged frames ($n=500$ batches/class, 5\% top-trimmed, batched $8\times$) yields $t = -1.7951$ (\textbf{PASS}); and (iii)~collapsing either KDF half preserves $0.4955$ / $0.4935$ avalanche.
-
-% ============================================================================
-\section{Experimental Evaluation (1\,KiB--64\,MiB)}
-\label{sec:eval}
-
 \begin{table*}[t]
 \centering
 \caption{Asymmetric KEM Comparison: Pure-Chaos \texttt{v2}, Shielded \texttt{v3}, and Classical/PQ Standards.}
@@ -252,6 +246,12 @@ To pair chaotic algorithmic diversity with standardized post-quantum and constan
 \end{tabular}%
 }
 \end{table*}
+
+\paragraph{Attack 9 (Shielded Resilience \& Outer CT Gate).} This harness actively validates all three pillars: (i)~zeroing any 3 of 4 \texttt{Shielded-Quad-KEM} rails leaves surviving-rail avalanche in $[0.4958, 0.5018]$ with low-order X25519 rejected and FO implicit rejection verified; (ii)~forged 64\,KiB \texttt{Cascade} frames are rejected at the outer Poly1305 gate in \textbf{20.09\,$\mu$s} vs.\ \textbf{5,473.22\,$\mu$s} full decrypt (never invoking \texttt{CNN-v2}), and an interleaved Welch's $t$-test on sparse-vs.-dense 1\,KiB forged frames ($n=500$ batches/class, 5\% top-trimmed, batched $8\times$ with sessions pre-cloned outside the timed window) yields $t = -1.8156$ (\textbf{PASS}); and (iii)~collapsing either KDF half preserves $0.4955$ / $0.4935$ avalanche.
+
+% ============================================================================
+\section{Experimental Evaluation (1\,KiB--64\,MiB)}
+\label{sec:eval}
 
 We executed all benchmarks single-threaded in Rust release mode (\texttt{rustc 1.100.1}, edition 2024) on a 12th Gen Intel Core i7-12800H running Linux 7.2.15-4-omarchy (\texttt{x86\_64}).\footnote{\raggedright Command: \texttt{cargo run --release -p chaos-bench -- --max-attack-bits 36}.} All timings are in-memory (excluding disk I/O and wire-header framing) without prior warmup: asymmetric rows average 3--50 iterations (1 for stochastic RSA-3072 keygen), throughput averages 50/10/2/1/1 iterations across 1\,KiB--64\,MiB, KDF averages 3/2/1 iterations, and end-to-end scaling reports single-shot runs comparing 64\,KiB \texttt{STREAM}-chunked chaotic/shielded stacks against monolithic-buffer standard AEAD baselines. Tables~\ref{tab:kem}--\ref{tab:kdf} and Figure~\ref{fig:scaling} summarize the results.
 

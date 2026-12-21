@@ -172,59 +172,116 @@ def plot_fig1_attractors(data: dict) -> None:
 
 
 def plot_fig2_cryptanalysis(summary: dict) -> None:
-    fig, (ax_a, ax_b) = plt.subplots(2, 1, figsize=(3.4, 3.95))
+    fig, (ax_a, ax_b, ax_c) = plt.subplots(1, 3, figsize=(7.1, 2.75))
 
-    # Top panel: Attack 3 Asymmetric DLP Scaling (20-36 bit) + Attack 1 Bergamo reference
     scaling = summary["attack_3_scaling"]
     bits = np.array([row["bit_size"] for row in scaling], dtype=float)
     cheb = np.array([row["chebyshev_ops"] for row in scaling], dtype=float)
     latt = np.array([row["lattes_ops"] for row in scaling], dtype=float)
     ecc = np.array([row["ecc_ops"] for row in scaling], dtype=float)
+    rsa = np.array([row["rsa_ops"] for row in scaling], dtype=float)
     bergamo_iters = float(summary["attack_1_bergamo"]["iterations"])
+    sqrt_scale = 2.0 ** (0.5 * bits)
 
-    # Theoretical O(2^(b/2)) slope anchored to geometric mean at 20 bits
-    anchor = (cheb[0] * latt[0] * ecc[0]) ** (1.0 / 3.0)
-    ref_sqrt = anchor * (2.0 ** (0.5 * (bits - bits[0])))
-
-    ax_a.plot(bits, cheb, "o-", color="#1E88E5", lw=1.4, ms=4.2, label="ChebyshevFp (slope 0.481)")
-    ax_a.plot(bits, latt, "s-", color="#7B2CBF", lw=1.4, ms=4.0, label="LattesFp (slope 0.493)")
-    ax_a.plot(bits, ecc, "^-", color="#2E7D32", lw=1.4, ms=4.2, label="ECC (slope 0.530)")
-    ax_a.plot(bits, ref_sqrt, "--", color="#555555", lw=1.0, label=r"$O(2^{b/2})$ generic bound")
+    # Panel (a): Log-scale crack operations with slight horizontal dodge & offset slope guide
+    ax_a.plot(bits - 0.30, cheb, "o-", color="#1E88E5", lw=1.15, ms=4.0, label="ChebyshevFp (0.481)")
+    ax_a.plot(
+        bits,
+        latt,
+        "s-",
+        color="#7B2CBF",
+        lw=1.15,
+        ms=4.0,
+        markerfacecolor="white",
+        markeredgewidth=1.15,
+        label="LattesFp (0.493)",
+    )
+    ax_a.plot(bits + 0.30, ecc, "^-", color="#2E7D32", lw=1.15, ms=4.0, label="ECC (0.530)")
+    ax_a.plot(bits, 0.32 * sqrt_scale, "--", color="#555555", lw=0.95, label=r"$\propto 2^{b/2}$ slope guide")
+    ax_a.plot(bits, rsa, "d-.", color="#FB8C00", lw=1.1, ms=3.5, label="Toy RSA trial div.")
     ax_a.axhline(
         bergamo_iters,
         color="#D32F2F",
         ls=":",
         lw=1.2,
-        label=f"Attack 1 f64 Bergamo ({int(bergamo_iters):,} iters, a=12,345)",
+        label="Attack 1 f64 Bergamo",
     )
     ax_a.set_yscale("log")
+    ax_a.set_ylim(25, 6e5)
     ax_a.set_xticks(bits)
-    ax_a.set_xlabel("Prime Field Modulus Size (bits)")
+    ax_a.set_xlim(18.8, 37.2)
+    ax_a.set_xlabel("Modulus Size $b$ (bits)")
     ax_a.set_ylabel("Attack Operations (log)")
-    ax_a.set_title("(a) Attack 3: Asymmetric DLP Scaling vs. Attack 1", pad=3)
+    ax_a.set_title("(a) Asymmetric Crack Ops", pad=5)
     ax_a.grid(True, which="major")
-    ax_a.legend(loc="upper left", frameon=True, framealpha=0.92, edgecolor="#CCCCCC", fontsize=6.4)
 
-    # Bottom panel: Attack 6 Reduced-Round CNN Sponge Diffusion
+    # Panel (b): Normalized DLP factor (Ops / 2^(b/2)) separating the 3 overlapping curves
+    ax_b.plot(bits, cheb / sqrt_scale, "o-", color="#1E88E5", lw=1.35, ms=4.2)
+    ax_b.plot(
+        bits,
+        latt / sqrt_scale,
+        "s-",
+        color="#7B2CBF",
+        lw=1.35,
+        ms=4.2,
+        markerfacecolor="white",
+        markeredgewidth=1.2,
+    )
+    ax_b.plot(bits, ecc / sqrt_scale, "^-", color="#2E7D32", lw=1.35, ms=4.2)
+    ax_b.axhline(1.0, color="#555555", ls="--", lw=0.9)
+    ax_b.set_xticks(bits)
+    ax_b.set_xlim(19.0, 37.0)
+    ax_b.set_ylim(0.58, 1.18)
+    ax_b.set_xlabel("Modulus Size $b$ (bits)")
+    ax_b.set_ylabel(r"Normalized Ops / $2^{b/2}$")
+    ax_b.set_title("(b) Normalized DLP Factor", pad=5)
+    ax_b.grid(True, which="major")
+
+    # Panel (c): Attack 6 Reduced-Round CNN Sponge Diffusion
     rounds_data = summary["attack_6_differential"]["rounds"]
     r_vals = np.array([row["rounds"] for row in rounds_data], dtype=float)
     diff_flip = np.array([row["diff_bit_flip_ratio"] for row in rounds_data], dtype=float)
     lin_bias = np.array([row["max_linear_bias"] for row in rounds_data], dtype=float)
 
-    ax_b.plot(r_vals, diff_flip, "o-", color="#1E88E5", lw=1.5, ms=4.5, label="Diff. bit-flip ratio")
-    ax_b.plot(r_vals, lin_bias, "s-", color="#D81B60", lw=1.5, ms=4.2, label="Max linear bias")
-    ax_b.axhline(0.5, color="#555555", ls="--", lw=0.9, label="Ideal avalanche (0.50)")
-    ax_b.axvline(6.0, color="#2E7D32", ls=":", lw=1.1, label="BLOCK_ROUNDS = 6")
-    ax_b.set_xticks([0, 1, 2, 3, 4, 5, 6])
-    ax_b.set_xlim(-0.25, 6.35)
-    ax_b.set_ylim(-0.03, 0.57)
-    ax_b.set_xlabel("CnnSponge Permutation Rounds")
-    ax_b.set_ylabel("Observed Ratio / Bias")
-    ax_b.set_title("(b) Attack 6: Reduced-Round Differential & Linear Saturation", pad=3)
-    ax_b.grid(True)
-    ax_b.legend(loc="center right", frameon=True, framealpha=0.92, edgecolor="#CCCCCC", fontsize=6.5)
+    ax_c.plot(r_vals, diff_flip, "o-", color="#1E88E5", lw=1.4, ms=4.2, label="Diff. bit-flip")
+    ax_c.plot(r_vals, lin_bias, "s-", color="#D81B60", lw=1.4, ms=4.0, label="Max linear bias")
+    ax_c.axhline(0.5, color="#555555", ls="--", lw=0.9, label="Ideal (0.50)")
+    ax_c.axvline(6.0, color="#2E7D32", ls=":", lw=1.15, label="BLOCK_ROUNDS=6")
+    ax_c.set_xticks([0, 1, 2, 3, 4, 5, 6])
+    ax_c.set_xlim(-0.3, 6.4)
+    ax_c.set_ylim(-0.03, 0.57)
+    ax_c.set_xlabel("CnnSponge Rounds")
+    ax_c.set_ylabel("Ratio / Bias")
+    ax_c.set_title("(c) Attack 6 Diffusion", pad=5)
+    ax_c.grid(True)
 
-    fig.tight_layout(h_pad=1.05)
+    # External borderless legends cleanly above panels (zero overlap with plotted lines)
+    handles_ab, labels_ab = ax_a.get_legend_handles_labels()
+    fig.legend(
+        handles_ab,
+        labels_ab,
+        loc="upper left",
+        ncol=3,
+        frameon=False,
+        bbox_to_anchor=(0.02, 1.03),
+        columnspacing=0.9,
+        handletextpad=0.35,
+        fontsize=6.5,
+    )
+    handles_c, labels_c = ax_c.get_legend_handles_labels()
+    fig.legend(
+        handles_c,
+        labels_c,
+        loc="upper right",
+        ncol=2,
+        frameon=False,
+        bbox_to_anchor=(0.995, 1.03),
+        columnspacing=0.7,
+        handletextpad=0.35,
+        fontsize=6.5,
+    )
+
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.82), w_pad=1.2)
     fig.savefig(FIG_DIR / "fig2_cryptanalysis.pdf", bbox_inches="tight")
     plt.close(fig)
 
