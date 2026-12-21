@@ -1,4 +1,7 @@
-use chaos_core::{DEFAULT_RECIPE, FAST_RECIPE, MapRegistry, MemHardParams, cnn_kdf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use chaos_core::{CustomMapFn, DEFAULT_RECIPE, FAST_RECIPE, MapRegistry, MapSample, MemHardParams, cnn_kdf};
 use chaos_shield::{
     CASCADE_EXTRA_LEN, FAST_CHACHA_TAG_LEN, QUAD_CAPSULE_LEN, QUAD_PK_LEN, QUAD_SK_LEN,
     QuadPublicKey, QuadSecretKey, ShieldAeadSession, ShieldError, ShieldStreamProfile,
@@ -479,4 +482,190 @@ fn unsafe_free_flip_b64_char(s: &str, byte_idx: usize) -> String {
     let mut out = s.as_bytes().to_vec();
     out[byte_idx] = if out[byte_idx] == b'A' { b'B' } else { b'A' };
     String::from_utf8(out).expect("valid utf8")
+}
+
+struct CountingMap {
+    inits: Arc<AtomicUsize>,
+    steps: Arc<AtomicUsize>,
+}
+
+impl CustomMapFn for CountingMap {
+    fn dim(&self) -> u8 {
+        1
+    }
+
+    fn init(&self, seed: [u64; 4]) -> [i64; 3] {
+        self.inits.fetch_add(1, Ordering::SeqCst);
+        [seed[0] as i64, 0, 0]
+    }
+
+    fn step(&self, state: &[i64; 3], perturbation: u64) -> ([i64; 3], MapSample) {
+        self.steps.fetch_add(1, Ordering::SeqCst);
+        let next = (state[0] as u64).wrapping_add(perturbation).wrapping_add(1);
+        (
+            [next as i64, 0, 0],
+            MapSample {
+                words: [next, 0, 0],
+                len: 1,
+            },
+        )
+    }
+}
+
+#[test]
+fn cascade_lazy_outer_gate_never_invokes_inner_maps_on_forged_chunk0() {
+    let inits = Arc::new(AtomicUsize::new(0));
+    let steps = Arc::new(AtomicUsize::new(0));
+    let registry = MapRegistry::default()
+        .with_custom(
+            0x80,
+            Arc::new(CountingMap {
+                inits: Arc::clone(&inits),
+                steps: Arc::clone(&steps),
+            }),
+        )
+        .expect("register counting map");
+
+    let key = [0x21u8; 32];
+    let nonce = [0x43u8; 24];
+    let aad = b"header-aad-bytes";
+    let recipe = [0x80u8];
+    let msg = b"authenticated inner payload";
+
+    let enc = ShieldAeadSession::new(
+        ShieldStreamProfile::Cascade,
+        &key,
+        &nonce,
+        aad,
+        &recipe,
+        &registry,
+    )
+    .expect("enc init");
+    let (_, valid_frame) = enc.seal_chunk(0, true, msg).expect("seal chunk 0");
+
+    // Reset counters before decrypting a forged frame (tampered body and tampered AAD)
+    inits.store(0, Ordering::SeqCst);
+    steps.store(0, Ordering::SeqCst);
+
+    let mut forged = valid_frame.clone();
+    forged[0] ^= 0x01;
+    let dec_forged = ShieldAeadSession::new(
+        ShieldStreamProfile::Cascade,
+        &key,
+        &nonce,
+        aad,
+        &recipe,
+        &registry,
+    )
+    .expect("dec init");
+    assert_eq!(inits.load(Ordering::SeqCst), 0);
+    assert_eq!(steps.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        dec_forged.open_chunk(0, true, &forged).err(),
+        Some(ShieldError::AuthFailed)
+    );
+    assert_eq!(
+        inits.load(Ordering::SeqCst),
+        0,
+        "forged chunk must never initialize inner CNN-v2"
+    );
+    assert_eq!(
+        steps.load(Ordering::SeqCst),
+        0,
+        "forged chunk must never step inner maps"
+    );
+
+    // Tampered header AAD must also reject before touching inner maps
+    let dec_bad_aad = ShieldAeadSession::new(
+        ShieldStreamProfile::Cascade,
+        &key,
+        &nonce,
+        b"forged-header-aad",
+        &recipe,
+        &registry,
+    )
+    .expect("dec bad aad init");
+    assert_eq!(
+        dec_bad_aad.open_chunk(0, true, &valid_frame).err(),
+        Some(ShieldError::AuthFailed)
+    );
+    assert_eq!(inits.load(Ordering::SeqCst), 0);
+    assert_eq!(steps.load(Ordering::SeqCst), 0);
+
+    // Valid chunk opens and initializes inner CNN-v2
+    let dec_valid = ShieldAeadSession::new(
+        ShieldStreamProfile::Cascade,
+        &key,
+        &nonce,
+        aad,
+        &recipe,
+        &registry,
+    )
+    .expect("dec valid init");
+    let (_, recovered) = dec_valid
+        .open_chunk(0, true, &valid_frame)
+        .expect("valid open");
+    assert_eq!(recovered, msg);
+    assert!(inits.load(Ordering::SeqCst) > 0);
+    assert!(steps.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
+fn combiner_two_way_key_disjointness_and_profile_domain_separation() {
+    let pk = [0xAAu8; 64];
+    let cap = [0xBBu8; 64];
+    let std_a1 = [0x11u8; 32];
+    let std_a2 = [0x22u8; 32];
+    let std_b1 = [0x33u8; 32];
+    let std_b2 = [0x44u8; 32];
+    let chaos_1 = [0x55u8; 32];
+    let chaos_2 = [0x66u8; 32];
+
+    // Strict two-way key disjointness: XOR delta from changing ss_chaos is invariant to ss_std
+    let k_a_c1 = combine_quad_shared_secrets(&std_a1, &std_a2, &chaos_1, &chaos_1, &pk, &cap);
+    let k_a_c2 = combine_quad_shared_secrets(&std_a1, &std_a2, &chaos_2, &chaos_1, &pk, &cap);
+    let k_b_c1 = combine_quad_shared_secrets(&std_b1, &std_b2, &chaos_1, &chaos_1, &pk, &cap);
+    let k_b_c2 = combine_quad_shared_secrets(&std_b1, &std_b2, &chaos_2, &chaos_1, &pk, &cap);
+    let mut delta_a = [0u8; 32];
+    let mut delta_b = [0u8; 32];
+    for i in 0..32 {
+        delta_a[i] = k_a_c1[i] ^ k_a_c2[i];
+        delta_b[i] = k_b_c1[i] ^ k_b_c2[i];
+    }
+    assert_ne!(delta_a, [0u8; 32]);
+    assert_eq!(
+        delta_a, delta_b,
+        "ss_chaos must not enter the standard BLAKE3 PRF half"
+    );
+
+    // Profile domain separation: identical (key, nonce, aad, recipe) across Cascade vs FastChaCha
+    let key = [0x77u8; 32];
+    let nonce = [0x88u8; 24];
+    let aad = b"profile-sep-aad";
+    let registry = MapRegistry::default();
+    let enc_cascade = ShieldAeadSession::new(
+        ShieldStreamProfile::Cascade,
+        &key,
+        &nonce,
+        aad,
+        &FAST_RECIPE,
+        &registry,
+    )
+    .expect("cascade init");
+    let (_, ct_cascade) = enc_cascade
+        .seal_chunk(0, true, b"hello")
+        .expect("cascade seal");
+    let dec_fast = ShieldAeadSession::new(
+        ShieldStreamProfile::FastChaCha,
+        &key,
+        &nonce,
+        aad,
+        &FAST_RECIPE,
+        &registry,
+    )
+    .expect("fast init");
+    assert_eq!(
+        dec_fast.open_chunk(0, true, &ct_cascade).err(),
+        Some(ShieldError::AuthFailed)
+    );
 }

@@ -14,7 +14,7 @@ fn fp64_arithmetic_folding_and_sincos_contract() {
     let folded = outside.fold_symmetric(bound);
     assert!(folded >= Fp64::from_ratio(-2, 1) && folded < bound);
 
-    // Table-free minimax sin_cos across all 4 quadrants: sin^2 + cos^2 == 1 within 2^-43
+    // Table-free Maclaurin sin_cos across all 4 quadrants: sin^2 + cos^2 == 1 within 2^-43
     let tol = 1_i64 << 5; // 2^-43 in Q16.48
     for k in -16_i64..=16_i64 {
         let theta = Fp64::from_ratio(k, 5);

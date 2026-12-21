@@ -122,7 +122,7 @@ pub fn lattes_eval_u256_blinded(
     FieldElem::conditional_swap(&mut x2, &mut x3, swap);
     FieldElem::conditional_swap(&mut z2, &mut z3, swap);
 
-    if z2.retrieve() == U256::ZERO {
+    if bool::from(z2.retrieve().ct_eq(&U256::ZERO)) {
         return Err(KemError::InvalidPublicElement);
     }
 

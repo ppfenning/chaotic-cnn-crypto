@@ -20,6 +20,20 @@ pub(crate) fn blake3_derive_inputs(domain: &str, inputs: &[&[u8]]) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+/// Evaluate keyed `BLAKE3::new_keyed(key)` as a standard-model PRF over domain- and
+/// length-prefixed `inputs`.
+pub(crate) fn blake3_keyed_prf(key: &[u8; 32], domain: &[u8], inputs: &[&[u8]]) -> [u8; 32] {
+    // FP bend: localized keyed BLAKE3 streaming accumulator over length-prefixed slices.
+    let mut hasher = blake3::Hasher::new_keyed(key);
+    hasher.update(&(domain.len() as u64).to_le_bytes());
+    hasher.update(domain);
+    for input in inputs {
+        hasher.update(&(input.len() as u64).to_le_bytes());
+        hasher.update(input);
+    }
+    *hasher.finalize().as_bytes()
+}
+
 /// XOR two 32-byte arrays byte-for-byte.
 pub(crate) fn xor_32(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
     // FP bend: localized fixed-size 32-byte XOR accumulator.

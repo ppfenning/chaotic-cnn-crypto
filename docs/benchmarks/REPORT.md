@@ -5,7 +5,7 @@
 | Target / Mode | Category | Classical Security | Quantum (Shor) Resistance | Audit Status |
 |---|---|---|---|---|
 | **`Shielded-Quad-KEM`** | **Shielded v3** | `>= 128-bit` (4-rail: X25519 + ML-KEM-768 + LattesFp + CnnLwe-768; 3-of-4 resilience verified=true) | **Resistant** (FIPS 203 ML-KEM-768 + CnnLwe-768 ~2^165.6 quantum Core-SVP) | **`UNCRACKED`** |
-| **`Shield-Cascade-AEAD`** | **Shielded v3** | `256-bit` (outer ChaCha20-Poly1305 + inner CNN-v2; outer rejects before CNN=true) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** *(Attack 9 outer Poly1305 CT gate: **PASS**, Welch `t = -1.82`)* |
+| **`Shield-Cascade-AEAD`** | **Shielded v3** | `256-bit` (outer ChaCha20-Poly1305 + inner CNN-v2; outer rejects before CNN=true) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** *(Attack 9 outer Poly1305 CT gate: **PASS**, Welch `t = -0.58`)* |
 | **`Shield-Fast-ChaCha`** | **Shielded v3** | `256-bit` (ChaCha20-Poly1305 keyed by `BLAKE3 XOR cnn_kdf`) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** |
 | **`Shield-Dual-KDF`** | **Shielded v3** | `64 MiB` Argon2id + `64 MiB` `cnn_kdf_memhard` (half-collapse verified=true) | **Resistant** (dual memory-hard) | **`UNCRACKED`** |
 | **`PqHybridChaos`** *(default)* | `ergodic` Production | `>= 128-bit` (3-rail: ChebyshevFp + LattesFp + CnnLwe-768) | **Resistant** (`CnnLwe-768` ~2^165.6 quantum Core-SVP) | **`UNCRACKED`** |
@@ -201,7 +201,7 @@
 
 ### Attack 7: Timing Side-Channel Audit (`Fp64::div_pos` Welch's t-Test) & `LattesFp` Blinding
 
-- `Fp64::div_pos` (`samples=500`/class): sparse_mean=**13.94 ns**, dense_mean=**13.93 ns**, Welch `t` = **0.2291** (`|t| < 4.5` pass=`true`)
+- `Fp64::div_pos` (`samples=500`/class): sparse_mean=**13.82 ns**, dense_mean=**13.82 ns**, Welch `t` = **-0.1097** (`|t| < 4.5` pass=`true`)
   - *Audit note:* `Fp64::div_pos` eliminates all CPU `idiv` instructions and 128-bit variable `shrd %cl` shifts via 5 unrolled Q2.62 Newton-Raphson reciprocal multiplies + pure 64-bit masked adjustments (with branchless `saturate_i128_to_i64`, branchless `sin_cos`, power-of-two bitmask `fold_symmetric`, and 1-multiply Barrett `wrap_two_pi`); both operand classes are timed through one shared `#[inline(never)]` batch kernel (`dudect` methodology) so x86 DSB µop-cache alignment cannot bias either class.
 - `LattesFp` projective blinding: trials=`16`, distinct_blind_factors=`16`, blinding_invariant=**`true`**
 
@@ -212,6 +212,6 @@
 
 ### Attack 9: Shielded v3 Resilience & Outer Constant-Time Forgery Gate Audit
 
-- **Quad-KEM 3-of-4 Rail Compromise Resilience:** surviving-rail 1-bit avalanche range = **[0.4958, 0.5018]**, low-order X25519 rejected = **`true`**, ML-KEM/CnnLwe FO implicit rejection = **`true`**, overall verified = **`true`**
-- **Cascade Outer Constant-Time Forgery Gate:** 64 KiB forged outer-tag reject = **20.09 us** vs full Cascade decrypt = **5473.22 us** (outer rejects before inner CNN-v2 = **`true`**); Welch's t-test (`samples=500`/class on 1 KiB sparse vs dense forgeries, sessions pre-cloned outside timed window): sparse_mean = **1315.62 ns**, dense_mean = **1316.66 ns**, Welch `t` = **-1.8156** (`|t| < 4.5` pass = **`true`**)
+- **Quad-KEM 3-of-4 Rail Compromise Resilience:** surviving-rail 1-bit avalanche range = **[0.4980, 0.5034]**, low-order X25519 rejected = **`true`**, ML-KEM/CnnLwe FO implicit rejection = **`true`**, overall verified = **`true`**
+- **Cascade Outer Constant-Time Forgery Gate:** 64 KiB forged outer-tag reject = **25.02 us** vs full Cascade decrypt = **6491.05 us** (outer rejects before inner CNN-v2 = **`true`**); Welch's t-test (`samples=500`/class on 1 KiB sparse vs dense forgeries, sessions pre-cloned outside timed window): sparse_mean = **1471.31 ns**, dense_mean = **1471.88 ns**, Welch `t` = **-0.5785** (`|t| < 4.5` pass = **`true`**)
 - **Dual-KDF Half-Collapse Independence:** Argon2id-surviving avalanche = **0.4955**, `cnn_kdf_memhard`-surviving avalanche = **0.4935**, verified = **`true`**

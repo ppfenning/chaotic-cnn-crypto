@@ -1422,21 +1422,25 @@ pub fn attack_timing_side_channel_audit(samples: usize) -> TimingAuditReport {
     let n = samples.max(32);
     let mut rng = ChaCha20Rng::from_seed([0x71u8; 32]);
 
-    // Pre-generate deterministic sparse (powers-of-two) and dense (high Hamming weight) operands.
+    // Pre-generate deterministic sparse (signed powers-of-two) and dense (high Hamming weight)
+    // operands spanning positive/negative numerators, saturation bounds, and denominator bit-widths 1..=63.
     let sparse_pairs: Vec<(Fp64, Fp64)> = (0..BATCH)
         .map(|i| {
-            let num_shift = 40 + (i % 20);
-            let den_shift = 40 + ((i + 7) % 16);
-            (
-                Fp64::from_raw(1i64 << num_shift),
-                Fp64::from_raw(1i64 << den_shift),
-            )
+            let num_shift = (i * 13 + 5) % 63;
+            let den_shift = (i * 19 + 3) % 63;
+            let mag = 1_i64 << num_shift;
+            let signed_num = if (i & 1) == 0 { mag } else { -mag };
+            (Fp64::from_raw(signed_num), Fp64::from_raw(1_i64 << den_shift))
         })
         .collect();
     let dense_pairs: Vec<(Fp64, Fp64)> = (0..BATCH)
-        .map(|_| {
-            let raw_a = ((rng.next_u64() & 0x3FFF_FFFF_FFFF_FFFF) | 0x1555_5555_5555_5555) as i64;
-            let raw_b = ((rng.next_u64() & 0x0FFF_FFFF_FFFF_FFFF) | 0x0AAA_AAAA_AAAA_AAAA) as i64;
+        .map(|i| {
+            let den_bits = 1 + ((i * 19 + 3) % 63);
+            let mask = u64::MAX >> (64 - den_bits);
+            let top = 1_u64 << (den_bits - 1);
+            let raw_a =
+                ((rng.next_u64() | 0x5555_5555_5555_5555).rotate_left((i % 63) as u32)) as i64;
+            let raw_b = (((rng.next_u64() | 0x3333_3333_3333_3333) & mask) | top) as i64;
             (Fp64::from_raw(raw_a), Fp64::from_raw(raw_b))
         })
         .collect();
