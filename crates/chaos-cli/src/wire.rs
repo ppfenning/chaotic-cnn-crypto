@@ -16,8 +16,61 @@ use zeroize::Zeroizing;
 /// 5-byte magic prefix for the `CCNN\x01` binary wire format.
 pub const WIRE_MAGIC: &[u8; 5] = b"CCNN\x01";
 
+/// Minimum number of composed chaotic maps permitted in a CLI wire header.
+pub const MIN_RECIPE_LEN: usize = 2;
+
 /// Maximum number of composed chaotic maps permitted in a wire header.
 pub const MAX_RECIPE_LEN: usize = 16;
+
+/// Default maximum KDF memory cost (in MiB) accepted during unauthenticated header/key decryption.
+pub const DEFAULT_MAX_DECRYPT_KDF_MIB: u32 = 256;
+
+/// Default maximum KDF pass count accepted during unauthenticated header/key decryption.
+pub const DEFAULT_MAX_DECRYPT_KDF_PASSES: u32 = 4;
+
+/// Upper bounds on unauthenticated KDF cost parameters enforced before allocating any KDF arena.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KdfLimits {
+    pub max_m_cost_kib: u32,
+    pub max_t_cost: u32,
+}
+
+impl KdfLimits {
+    /// Default decrypt-time DoS ceiling (`256 MiB`, `4` passes).
+    pub const DEFAULT: Self = Self {
+        max_m_cost_kib: DEFAULT_MAX_DECRYPT_KDF_MIB * 1024,
+        max_t_cost: DEFAULT_MAX_DECRYPT_KDF_PASSES,
+    };
+
+    /// Build validated decrypt KDF limits from CLI `--max-kdf-mib` and `--max-kdf-passes`.
+    pub fn from_mib_and_passes(max_mib: u32, max_passes: u32) -> Result<Self, CliError> {
+        if max_mib == 0 || max_passes == 0 {
+            return Err(CliError::InvalidArguments(
+                "--max-kdf-mib and --max-kdf-passes must be >= 1".to_string(),
+            ));
+        }
+        let max_m_cost_kib = max_mib
+            .checked_mul(1024)
+            .ok_or_else(|| CliError::InvalidArguments("--max-kdf-mib overflow".to_string()))?;
+        Ok(Self {
+            max_m_cost_kib,
+            max_t_cost: max_passes,
+        })
+    }
+
+    /// Enforce `params` against `self` before executing any KDF.
+    pub fn check(self, params: MemHardParams) -> Result<(), CliError> {
+        if params.m_cost_kib > self.max_m_cost_kib || params.t_cost > self.max_t_cost {
+            return Err(CliError::KdfCostExceeded {
+                m_cost_kib: params.m_cost_kib,
+                t_cost: params.t_cost,
+                max_m_cost_kib: self.max_m_cost_kib,
+                max_t_cost: self.max_t_cost,
+            });
+        }
+        Ok(())
+    }
+}
 
 /// Nonce length in bytes (192-bit nonce).
 pub const NONCE_LEN: usize = 24;
@@ -34,6 +87,12 @@ pub enum CliError {
     InvalidMapName(String),
     ModeMismatch,
     PassphraseRequired,
+    KdfCostExceeded {
+        m_cost_kib: u32,
+        t_cost: u32,
+        max_m_cost_kib: u32,
+        max_t_cost: u32,
+    },
     InvalidArguments(String),
     Core(CoreError),
     Kem(KemError),
@@ -47,7 +106,7 @@ impl fmt::Display for CliError {
         match self {
             Self::InvalidHeader => write!(f, "invalid or truncated CCNN wire header"),
             Self::InvalidMode(b) => write!(f, "unknown CCNN wire mode byte: 0x{b:02x}"),
-            Self::InvalidRecipe => write!(f, "map recipe must contain between 1 and 16 maps"),
+            Self::InvalidRecipe => write!(f, "coupled map recipe must contain between 2 and 16 maps"),
             Self::InvalidMapName(name) => write!(f, "unknown chaotic map name: '{name}'"),
             Self::ModeMismatch => write!(
                 f,
@@ -56,6 +115,16 @@ impl fmt::Display for CliError {
             Self::PassphraseRequired => write!(
                 f,
                 "secret key is passphrase-encrypted; supply --passphrase-file or --passphrase-env"
+            ),
+            Self::KdfCostExceeded {
+                m_cost_kib,
+                t_cost,
+                max_m_cost_kib,
+                max_t_cost,
+            } => write!(
+                f,
+                "header KDF cost ({} KiB, {} passes) exceeds decrypt limit ({} KiB, {} passes); pass --max-kdf-mib / --max-kdf-passes to override",
+                m_cost_kib, t_cost, max_m_cost_kib, max_t_cost
             ),
             Self::InvalidArguments(msg) => write!(f, "invalid CLI arguments: {msg}"),
             Self::Core(err) => write!(f, "core cryptographic error: {err}"),
@@ -225,7 +294,7 @@ pub struct WireHeader {
 impl WireHeader {
     /// Encode this header in canonical little-endian `CCNN\x01` format.
     pub fn encode(&self) -> Result<Vec<u8>, CliError> {
-        if self.recipe.is_empty() || self.recipe.len() > MAX_RECIPE_LEN {
+        if self.recipe.len() < MIN_RECIPE_LEN || self.recipe.len() > MAX_RECIPE_LEN {
             return Err(CliError::InvalidRecipe);
         }
         if self.capsule.len() != self.mode.expected_capsule_len() {
@@ -257,7 +326,7 @@ impl WireHeader {
         let mode = WireMode::from_byte(mode_byte)?;
 
         let map_count = *bytes.get(6).ok_or(CliError::InvalidHeader)? as usize;
-        if map_count == 0 || map_count > MAX_RECIPE_LEN {
+        if !(MIN_RECIPE_LEN..=MAX_RECIPE_LEN).contains(&map_count) {
             return Err(CliError::InvalidRecipe);
         }
 
@@ -398,7 +467,7 @@ pub fn parse_map_recipe(csv: &str) -> Result<Vec<u8>, CliError> {
         })
         .collect::<Result<Vec<u8>, CliError>>()?;
 
-    if recipe.is_empty() || recipe.len() > MAX_RECIPE_LEN {
+    if recipe.len() < MIN_RECIPE_LEN || recipe.len() > MAX_RECIPE_LEN {
         return Err(CliError::InvalidRecipe);
     }
     Ok(recipe)
@@ -411,7 +480,7 @@ pub fn prepare_encrypt_header(
     nonce: [u8; NONCE_LEN],
     eph_seed: &[u8; 64],
 ) -> Result<(WireHeader, Zeroizing<[u8; 32]>), CliError> {
-    if recipe.is_empty() || recipe.len() > MAX_RECIPE_LEN {
+    if recipe.len() < MIN_RECIPE_LEN || recipe.len() > MAX_RECIPE_LEN {
         return Err(CliError::InvalidRecipe);
     }
     match key {
@@ -510,10 +579,21 @@ pub fn prepare_encrypt_header(
     }
 }
 
-/// Pure helper: validate key/header mode compatibility and derive the 32-byte payload key.
+/// Pure helper: validate key/header mode compatibility and derive the 32-byte payload key
+/// under default KDF cost limits (`KdfLimits::DEFAULT`).
 pub fn derive_decrypt_key(
     header: &WireHeader,
     key: DecryptKey<'_>,
+) -> Result<Zeroizing<[u8; 32]>, CliError> {
+    derive_decrypt_key_with_limits(header, key, KdfLimits::DEFAULT)
+}
+
+/// Pure helper: validate key/header mode compatibility, enforce `kdf_limits` before running any
+/// passphrase KDF, and derive the 32-byte payload key.
+pub fn derive_decrypt_key_with_limits(
+    header: &WireHeader,
+    key: DecryptKey<'_>,
+    kdf_limits: KdfLimits,
 ) -> Result<Zeroizing<[u8; 32]>, CliError> {
     match (header.mode, key) {
         (WireMode::Symmetric | WireMode::ShieldedSymmetric, DecryptKey::Symmetric(sym)) => {
@@ -521,6 +601,7 @@ pub fn derive_decrypt_key(
         }
         (WireMode::Passphrase, DecryptKey::Passphrase(passphrase)) => {
             let (params, salt) = decode_passphrase_capsule(&header.capsule)?;
+            kdf_limits.check(params)?;
             let derived = cnn_kdf_memhard(&passphrase, &salt, params)?;
             Ok(Zeroizing::new(derived))
         }
@@ -529,6 +610,7 @@ pub fn derive_decrypt_key(
             DecryptKey::Passphrase(passphrase),
         ) => {
             let (params, salt) = decode_passphrase_capsule(&header.capsule)?;
+            kdf_limits.check(params)?;
             let derived = shield_kdf_passphrase(&passphrase, &salt, params)?;
             Ok(derived)
         }
@@ -614,14 +696,24 @@ pub fn encrypt_bytes_with_entropy(
     Ok(out)
 }
 
-/// Pure single-buffer decryption of a complete `CCNN\x01` wire ciphertext.
+/// Pure single-buffer decryption of a complete `CCNN\x01` wire ciphertext under default KDF limits.
 pub fn decrypt_bytes(
     key: DecryptKey<'_>,
     registry: &MapRegistry,
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, CliError> {
+    decrypt_bytes_with_limits(key, registry, KdfLimits::DEFAULT, ciphertext)
+}
+
+/// Pure single-buffer decryption of a complete `CCNN\x01` wire ciphertext enforcing `kdf_limits`.
+pub fn decrypt_bytes_with_limits(
+    key: DecryptKey<'_>,
+    registry: &MapRegistry,
+    kdf_limits: KdfLimits,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, CliError> {
     let (header, header_len) = WireHeader::decode_prefix(ciphertext)?;
-    let payload_key = derive_decrypt_key(&header, key)?;
+    let payload_key = derive_decrypt_key_with_limits(&header, key, kdf_limits)?;
     let aad = ciphertext.get(..header_len).ok_or(CliError::InvalidHeader)?;
     let body = ciphertext.get(header_len..).ok_or(CliError::InvalidHeader)?;
     let plaintext = match header.mode.shield_profile() {
@@ -672,7 +764,9 @@ pub fn inspect_header(header: &WireHeader) -> String {
     let stream_line = match header.mode.shield_profile() {
         None => "",
         Some(ShieldStreamProfile::Cascade) => "Stream: cascade (ChaCha20-Poly1305 + CNN-v2)\n",
-        Some(ShieldStreamProfile::FastChaCha) => "Stream: fast-chacha (ChaCha20-Poly1305)\n",
+        Some(ShieldStreamProfile::FastChaCha) => {
+            "Stream: fast-chacha (chaos-ratcheted ChaCha20-Poly1305)\n"
+        }
     };
 
     let format_kdf = |kdf_name: &str| match decode_passphrase_capsule(&header.capsule) {

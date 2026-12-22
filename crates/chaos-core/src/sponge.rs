@@ -137,6 +137,17 @@ fn derive_weights(seed_words: &[u64; 8], count: usize) -> Vec<[u64; 8]> {
         .collect()
 }
 
+/// Sponge mixing mode for cryptanalytic ablation studies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpongeMixMode {
+    /// Full production coupling: chaotic map neurons + synaptic weights + ARX `diffuse_state`.
+    CoupledChaosAndArx,
+    /// Chaotic neurons + synaptic weights + leaky refractory only (ARX `diffuse_state` bypassed).
+    ChaosNeuronsOnly,
+    /// ARX `diffuse_state` only (chaotic neuron injection skipped).
+    ArxOnly,
+}
+
 /// Pure chaotic neural network cryptographic sponge with 16-byte rate and 48-byte capacity.
 #[derive(Clone)]
 pub struct CnnSponge {
@@ -198,47 +209,164 @@ impl CnnSponge {
     }
 
     /// Permute the sponge state for `rounds` chaotic neural network iterations.
-    pub(crate) fn cnn_permute(mut self, rounds: usize) -> Self {
+    pub(crate) fn cnn_permute(self, rounds: usize) -> Self {
+        self.cnn_permute_mode(rounds, SpongeMixMode::CoupledChaosAndArx)
+    }
+
+    /// Permute the sponge state for `rounds` iterations under a selectable ablation mixing mode.
+    pub(crate) fn cnn_permute_mode(mut self, rounds: usize, mode: SpongeMixMode) -> Self {
         // FP bend: hot-loop round fold mutates owned state/neurons/refractory in place
         // to avoid per-round heap allocations across 64 KiB streams, returning immutable Self.
         for round in 0..rounds {
-            let perturbation = self.state[6] ^ self.state[7];
-            for ((neuron, refr), w) in self
-                .neurons
-                .iter_mut()
-                .zip(self.refractory.iter_mut())
-                .zip(self.weights.iter())
-            {
-                let (next_neuron, sample) = neuron.step(perturbation);
-                *neuron = next_neuron;
+            if !matches!(mode, SpongeMixMode::ArxOnly) {
+                let perturbation = self.state[6] ^ self.state[7];
+                for ((neuron, refr), w) in self
+                    .neurons
+                    .iter_mut()
+                    .zip(self.refractory.iter_mut())
+                    .zip(self.weights.iter())
+                {
+                    let (next_neuron, sample) = neuron.step(perturbation);
+                    *neuron = next_neuron;
 
-                let excitation = sample
-                    .as_slice()
-                    .iter()
-                    .enumerate()
-                    .fold(0u64, |acc, (idx, &word)| {
-                        acc ^ word.rotate_left(((idx * 21) & 63) as u32)
-                    });
-                let u = excitation.wrapping_sub(*refr);
+                    let excitation = sample
+                        .as_slice()
+                        .iter()
+                        .enumerate()
+                        .fold(0u64, |acc, (idx, &word)| {
+                            acc ^ word.rotate_left(((idx * 21) & 63) as u32)
+                        });
+                    let u = excitation.wrapping_sub(*refr);
 
-                for (lane, &weight) in self.state.iter_mut().zip(w.iter()) {
-                    let prod = (u as u128).wrapping_mul(weight as u128);
-                    let folded = (prod as u64) ^ ((prod >> 64) as u64);
-                    *lane = lane.wrapping_add(folded);
+                    for (lane, &weight) in self.state.iter_mut().zip(w.iter()) {
+                        let prod = (u as u128).wrapping_mul(weight as u128);
+                        let folded = (prod as u64) ^ ((prod >> 64) as u64);
+                        *lane = lane.wrapping_add(folded);
+                    }
+
+                    *refr = (*refr >> 1)
+                        .wrapping_add(*refr >> 2)
+                        .wrapping_add(u >> 2);
                 }
-
-                *refr = (*refr >> 1)
-                    .wrapping_add(*refr >> 2)
-                    .wrapping_add(u >> 2);
             }
 
             let rc = (round as u64)
                 .wrapping_add(1)
                 .wrapping_mul(GOLDEN_RATIO);
-            self.state = diffuse_state(self.state, rc);
+            match mode {
+                SpongeMixMode::CoupledChaosAndArx | SpongeMixMode::ArxOnly => {
+                    self.state = diffuse_state(self.state, rc);
+                }
+                SpongeMixMode::ChaosNeuronsOnly => {
+                    self.state[0] ^= rc;
+                }
+            }
         }
 
         self
+    }
+
+    /// Diagnostic helper: evaluate reduced-round rate output directly through `CnnSponge`
+    /// under `mode`, pre-instantiating neurons from `base_state` before absorbing `(in_lo, in_hi)`.
+    pub fn eval_reduced_round_rate(
+        base_state: &[u64; 8],
+        recipe: &[u8],
+        registry: &MapRegistry,
+        in_lo: u64,
+        in_hi: u64,
+        rounds: usize,
+        mode: SpongeMixMode,
+    ) -> Result<(u64, u64), CoreError> {
+        let neurons = registry.instantiate_recipe(recipe, base_state)?;
+        let weights = derive_weights(base_state, neurons.len());
+        let mut state = *base_state;
+        state[0] ^= in_lo;
+        state[1] ^= in_hi;
+        if rounds == 0 {
+            return Ok((state[0], state[1]));
+        }
+        let sponge = Self {
+            state,
+            neurons,
+            refractory: vec![0u64; recipe.len()],
+            weights,
+        }
+        .cnn_permute_mode(rounds, mode);
+        Ok((sponge.state[0], sponge.state[1]))
+    }
+
+    /// Diagnostic helper: squeeze a deterministic `byte_len`-byte keystream directly from
+    /// `CnnSponge` under `mode` for statistical / NIST SP 800-22 ablation studies.
+    pub fn squeeze_ablation_stream(
+        key: &[u8; 32],
+        nonce: &[u8; 24],
+        recipe: &[u8],
+        registry: &MapRegistry,
+        mode: SpongeMixMode,
+        byte_len: usize,
+    ) -> Result<Vec<u8>, CoreError> {
+        let base_state = [
+            read_le_u64(&key[0..8]),
+            read_le_u64(&key[8..16]),
+            read_le_u64(&key[16..24]),
+            read_le_u64(&key[24..32]),
+            read_le_u64(&nonce[0..8]),
+            read_le_u64(&nonce[8..16]),
+            read_le_u64(&nonce[16..24]),
+            INIT_IV ^ ((15u64) << 32) ^ (recipe.len() as u64),
+        ];
+        let after_domain = mix_seed_bytes(base_state, 0xD0A1_4E53_504F_4E47, b"ablation-stream");
+        let seed_words = mix_seed_bytes(after_domain, 0x5245_4349_5045_5631, recipe);
+        let neurons = registry.instantiate_recipe(recipe, &seed_words)?;
+        let weights = derive_weights(&seed_words, neurons.len());
+        let mut sponge = Self {
+            state: seed_words,
+            neurons,
+            refractory: vec![0u64; recipe.len()],
+            weights,
+        }
+        .cnn_permute_mode(PRIMER_ROUNDS, mode);
+
+        let mut out = Vec::with_capacity(byte_len);
+        while out.len() < byte_len {
+            let block = sponge.rate_bytes();
+            let take = (byte_len - out.len()).min(RATE_BYTES);
+            out.extend_from_slice(&block[..take]);
+            sponge = sponge.cnn_permute_mode(BLOCK_ROUNDS, mode);
+        }
+        Ok(out)
+    }
+
+    /// Advance the chaotic attractors for `(chunk_index, is_final)` and squeeze a 32-byte chunk subkey.
+    pub fn ratchet_chunk_key_32(self, chunk_index: u64, is_final: bool) -> (Self, [u8; 32]) {
+        let idx = chunk_index.to_le_bytes();
+        let frame = [
+            idx[0],
+            idx[1],
+            idx[2],
+            idx[3],
+            idx[4],
+            idx[5],
+            idx[6],
+            idx[7],
+            0xFE,
+            u8::from(is_final),
+            0x80,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let s1 = self.xor_rate(frame).cnn_permute(BLOCK_ROUNDS);
+        let first = s1.rate_bytes();
+        let s2 = s1.cnn_permute(BLOCK_ROUNDS);
+        let second = s2.rate_bytes();
+
+        let mut out = [0u8; 32];
+        out[..16].copy_from_slice(&first);
+        out[16..].copy_from_slice(&second);
+        (s2, out)
     }
 
     /// Return the current 16-byte rate (`state[0..2]`).
@@ -333,11 +461,8 @@ pub fn cnn_kdf(context: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let nonce = [0xA5u8; 24];
     let registry = MapRegistry::default();
 
-    let sponge = match CnnSponge::init(b"chaos-cnn-kdf-v1", &key, &nonce, &DEFAULT_RECIPE, &registry)
-    {
-        Ok(s) => s,
-        Err(_) => return [0u8; 32],
-    };
+    let sponge = CnnSponge::init(b"chaos-cnn-kdf-v1", &key, &nonce, &DEFAULT_RECIPE, &registry)
+        .expect("built-in DEFAULT_RECIPE must initialize in default MapRegistry");
 
     let sponge = sponge
         .absorb(&(context.len() as u64).to_le_bytes())

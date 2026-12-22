@@ -271,11 +271,9 @@ fn sample_uniform_poly(rho: &[u8; 32], row: u8, col: u8) -> Poly {
     nonce[0] = row;
     nonce[1] = col;
     let registry = MapRegistry::default();
-    let mut sponge = match CnnSponge::init(LWE_MATRIX_DOMAIN, rho, &nonce, &DEFAULT_RECIPE, &registry)
-    {
-        Ok(s) => s,
-        Err(_) => return [0u16; LWE_N],
-    };
+    let mut sponge =
+        CnnSponge::init(LWE_MATRIX_DOMAIN, rho, &nonce, &DEFAULT_RECIPE, &registry)
+            .expect("built-in DEFAULT_RECIPE must initialize in default MapRegistry");
 
     // FP bend: localized rejection-sampling loop over public seed `rho` for matrix entry A[row][col].
     let mut out = [0u16; LWE_N];
@@ -325,11 +323,9 @@ fn sample_cbd2_poly(sigma: &[u8; 32], nonce_idx: u8) -> Poly {
     let mut nonce = [0u8; 24];
     nonce[0] = nonce_idx;
     let registry = MapRegistry::default();
-    let mut sponge = match CnnSponge::init(LWE_CBD_DOMAIN, sigma, &nonce, &DEFAULT_RECIPE, &registry)
-    {
-        Ok(s) => s,
-        Err(_) => return [0u16; LWE_N],
-    };
+    let mut sponge =
+        CnnSponge::init(LWE_CBD_DOMAIN, sigma, &nonce, &DEFAULT_RECIPE, &registry)
+            .expect("built-in DEFAULT_RECIPE must initialize in default MapRegistry");
 
     // FP bend: localized constant-time CBD_2 sampling (128 bytes = 4 squeezes for 256 coeffs).
     let mut out = [0u16; LWE_N];

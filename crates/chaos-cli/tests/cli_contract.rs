@@ -568,15 +568,15 @@ fn cli_default_pq_hybrid_encrypted_keygen_and_passphrase_errors() {
     fs::write(&pass_file, b"top-secret-passphrase\r\n").expect("write pass file");
     fs::write(&wrong_pass_file, b"not-the-right-passphrase\n").expect("write wrong pass file");
 
-    // 1. Keygen with default --kem (must default to pq-hybrid-chaos) + --passphrase-file + --kdf-mib 1
+    // 1. Keygen with default --kem (must default to shielded-pq) + --passphrase-file + --kdf-mib 1
     let status = Command::new(bin)
         .args(["keygen", "--kdf-mib", "1", "--passphrase-file"])
         .arg(&pass_file)
         .arg("-o")
         .arg(&id_base)
         .status()
-        .expect("run default pq keygen");
-    assert!(status.success(), "encrypted pq-hybrid-chaos keygen failed");
+        .expect("run default shielded-pq keygen");
+    assert!(status.success(), "encrypted shielded-pq keygen failed");
     assert!(key_path.exists());
     assert!(pub_path.exists());
 
@@ -593,7 +593,7 @@ fn cli_default_pq_hybrid_encrypted_keygen_and_passphrase_errors() {
         assert_eq!(mode, 0o600, "encrypted key must have 0o600 permissions");
     }
 
-    // 2. Encrypt to pqid.pub
+    // 2. Encrypt to default shielded-pq pqid.pub
     let payload: Vec<u8> = (0_usize..(80 * 1024))
         .map(|i| ((i.wrapping_mul(17) ^ (i >> 3)) & 0xFF) as u8)
         .collect();
@@ -609,19 +609,19 @@ fn cli_default_pq_hybrid_encrypted_keygen_and_passphrase_errors() {
         .arg("-o")
         .arg(&ct_path)
         .status()
-        .expect("encrypt to pq-hybrid-chaos");
-    assert!(status.success(), "encrypt to pq-hybrid-chaos failed");
+        .expect("encrypt to default shielded-pq");
+    assert!(status.success(), "encrypt to default shielded-pq failed");
 
-    // 3. Inspect verifies pq-hybrid-chaos mode and 1952-byte capsule
+    // 3. Inspect verifies shielded-pq-kem mode and 2688-byte capsule
     let inspect_out = Command::new(bin)
         .args(["inspect", "-i"])
         .arg(&ct_path)
         .output()
-        .expect("inspect pq ciphertext");
+        .expect("inspect shielded pq ciphertext");
     assert!(inspect_out.status.success());
     let inspect_text = String::from_utf8(inspect_out.stdout).expect("utf8 inspect");
-    assert!(inspect_text.contains("Mode: pq-hybrid-chaos"));
-    assert!(inspect_text.contains("Capsule: 1952 bytes"));
+    assert!(inspect_text.contains("Mode: shielded-pq-kem"), "{inspect_text}");
+    assert!(inspect_text.contains("Capsule: 2688 bytes"), "{inspect_text}");
 
     // 4. Decrypt without passphrase -> fails with clear error and leaves no output file
     let missing_out = dir.path.join("missing.out");
@@ -705,17 +705,17 @@ fn cli_keyfile_free_passphrase_encrypt_inspect_decrypt_and_pipes() {
     let out_path = dir.path.join("recovered.bin");
     fs::write(&in_path, &payload).expect("write plain.bin");
 
-    // 1. Encrypt with --passphrase-file and --kdf-mib 1
+    // 1. Encrypt with --pure-chaos --passphrase-file and --kdf-mib 1
     let status = Command::new(bin)
-        .args(["encrypt", "--kdf-mib", "1", "--passphrase-file"])
+        .args(["encrypt", "--pure-chaos", "--kdf-mib", "1", "--passphrase-file"])
         .arg(&pass_file)
         .arg("-i")
         .arg(&in_path)
         .arg("-o")
         .arg(&ct_path)
         .status()
-        .expect("encrypt with passphrase-file");
-    assert!(status.success(), "passphrase-file encrypt failed");
+        .expect("encrypt with pure-chaos passphrase-file");
+    assert!(status.success(), "pure-chaos passphrase-file encrypt failed");
 
     // 2. Inspect shows passphrase mode + KDF MiB & passes
     let inspect_out = Command::new(bin)
@@ -1377,6 +1377,7 @@ fn cli_shielded_passphrase_symmetric_and_invalid_fast_stream_rejection() {
         .env("ERGODIC_SHIELD_PW", "pure-pass")
         .args([
             "encrypt",
+            "--pure-chaos",
             "--fast-stream",
             "--kdf-mib",
             "1",
@@ -1388,7 +1389,7 @@ fn cli_shielded_passphrase_symmetric_and_invalid_fast_stream_rejection() {
         .arg("-o")
         .arg(dir.path.join("rej2.erg"))
         .output()
-        .expect("reject fast-stream with non-shielded pass");
+        .expect("reject fast-stream with --pure-chaos pass");
     assert!(!rej_pass.status.success());
     assert!(!dir.path.join("rej2.erg").exists());
 
@@ -1408,4 +1409,55 @@ fn cli_shielded_passphrase_symmetric_and_invalid_fast_stream_rejection() {
         .expect("reject fast-stream with symmetric");
     assert!(!rej_sym.status.success());
     assert!(!dir.path.join("rej3.erg").exists());
+
+    // 5. Reject 1-map CLI recipe (coupled map minimum is 2)
+    assert_eq!(parse_map_recipe("henon"), Err(CliError::InvalidRecipe));
+    let rej_single_map = Command::new(bin)
+        .env("ERGODIC_SHIELD_PW", "single-map-test")
+        .args([
+            "encrypt",
+            "--kdf-mib",
+            "1",
+            "--passphrase-env",
+            "ERGODIC_SHIELD_PW",
+            "--maps",
+            "henon",
+            "-i",
+        ])
+        .arg(&in_path)
+        .arg("-o")
+        .arg(dir.path.join("rej_map.erg"))
+        .output()
+        .expect("reject single map");
+    assert!(!rej_single_map.status.success());
+    assert!(!dir.path.join("rej_map.erg").exists());
+
+    // 6. Reject unauthenticated 1024 MiB / 16 pass KDF header DoS immediately under default 256 MiB / 4 pass cap
+    let dos_header = WireHeader {
+        mode: WireMode::ShieldedPassphrase,
+        recipe: vec![0x01, 0x06],
+        capsule: {
+            let mut cap = Vec::with_capacity(PASSPHRASE_CAPSULE_LEN);
+            cap.extend_from_slice(&(1024u32 * 1024).to_le_bytes()); // 1 GiB
+            cap.extend_from_slice(&16u32.to_le_bytes()); // 16 passes
+            cap.extend_from_slice(&[0xAAu8; 32]);
+            cap
+        },
+        nonce: [0x11u8; 24],
+    };
+    let dos_path = dir.path.join("dos_kdf.erg");
+    let dos_out = dir.path.join("dos_kdf.out");
+    fs::write(&dos_path, dos_header.encode().expect("encode dos header")).expect("write dos");
+    let dos_res = Command::new(bin)
+        .env("ERGODIC_SHIELD_PW", "any-pass")
+        .args(["decrypt", "--passphrase-env", "ERGODIC_SHIELD_PW", "-i"])
+        .arg(&dos_path)
+        .arg("-o")
+        .arg(&dos_out)
+        .output()
+        .expect("decrypt dos header");
+    assert!(!dos_res.status.success());
+    let dos_stderr = String::from_utf8(dos_res.stderr).expect("utf8 stderr");
+    assert!(dos_stderr.contains("exceeds decrypt limit"), "{dos_stderr}");
+    assert!(!dos_out.exists());
 }

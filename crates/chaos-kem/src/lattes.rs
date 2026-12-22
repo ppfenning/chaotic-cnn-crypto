@@ -204,7 +204,8 @@ pub fn lattes_eval_u128(k: u128, x1: u128, p: u128, a24: u128) -> Option<u128> {
 /// Deterministically derive a cofactor-clamped `LattesFp` keypair from a 32-byte seed.
 pub fn lattes_keygen_from_seed(seed: &[u8; 32]) -> (LattesPublicKey, LattesSecretKey) {
     let sk = LattesSecretKey(derive_clamped_scalar(seed));
-    let pk_bytes = lattes_eval_u256(&sk.0, &GENERATOR_X_BYTES).unwrap_or([0u8; LATTES_ELEM_LEN]);
+    let pk_bytes = lattes_eval_u256(&sk.0, &GENERATOR_X_BYTES)
+        .expect("clamped scalar on GENERATOR_X_BYTES is always in [2, p2 - 2]");
     (LattesPublicKey(pk_bytes), sk)
 }
 
