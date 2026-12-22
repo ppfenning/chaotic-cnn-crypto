@@ -1095,13 +1095,23 @@ fn format_crackability_csv(s: &BenchmarkSummary) -> String {
     let _ = writeln!(out, "audit,metric,value,verdict");
     let _ = writeln!(
         out,
-        "attack_6_differential,full_round_diff_ratio,{:.6},UNCRACKED",
-        s.attack_6_differential.full_round_diff_ratio
+        "attack_6_differential,full_round_diff_ratio,{:.6},{}",
+        s.attack_6_differential.full_round_diff_ratio,
+        if (s.attack_6_differential.full_round_diff_ratio - 0.5).abs() < 0.05 {
+            "PASS"
+        } else {
+            "FAIL"
+        }
     );
     let _ = writeln!(
         out,
-        "attack_6_differential,full_round_max_linear_bias,{:.6},UNCRACKED",
-        s.attack_6_differential.full_round_max_linear_bias
+        "attack_6_differential,full_round_max_linear_bias,{:.6},{}",
+        s.attack_6_differential.full_round_max_linear_bias,
+        if s.attack_6_differential.full_round_max_linear_bias < 0.08 {
+            "PASS"
+        } else {
+            "FAIL"
+        }
     );
     let _ = writeln!(
         out,
@@ -1113,6 +1123,28 @@ fn format_crackability_csv(s: &BenchmarkSummary) -> String {
             "FAIL"
         }
     );
+    for m in &s.attack_6_differential.ablation_modes {
+        let _ = writeln!(
+            out,
+            "attack_6_ablation,{}_round1_diff,{:.6},INFO",
+            m.mode, m.round_1_diff
+        );
+        let _ = writeln!(
+            out,
+            "attack_6_ablation,{}_round6_diff,{:.6},INFO",
+            m.mode, m.round_6_diff
+        );
+        let _ = writeln!(
+            out,
+            "attack_6_ablation,{}_stream_64k_entropy,{:.6},INFO",
+            m.mode, m.stream_64k_entropy
+        );
+        let _ = writeln!(
+            out,
+            "attack_6_ablation,{}_nist_passes_out_of_7,{},INFO",
+            m.mode, m.nist_passes_out_of_7
+        );
+    }
     let _ = writeln!(
         out,
         "attack_7_timing,sparse_mean_ns,{:.3},INFO",
@@ -1150,12 +1182,17 @@ fn format_crackability_csv(s: &BenchmarkSummary) -> String {
     );
     let _ = writeln!(
         out,
-        "attack_8_lwe,prod_768_classical_log2_ops,{:.1},UNCRACKED",
+        "attack_8_lwe,prod_768_bkz_beta,{},COMPUTED",
+        s.attack_8_lwe.prod_bkz_beta
+    );
+    let _ = writeln!(
+        out,
+        "attack_8_lwe,prod_768_classical_log2_ops,{:.1},COMPUTED",
         s.attack_8_lwe.prod_classical_log2_ops
     );
     let _ = writeln!(
         out,
-        "attack_8_lwe,prod_768_quantum_log2_ops,{:.1},UNCRACKED",
+        "attack_8_lwe,prod_768_quantum_log2_ops,{:.1},COMPUTED",
         s.attack_8_lwe.prod_quantum_log2_ops
     );
     let _ = writeln!(
@@ -1213,6 +1250,21 @@ fn format_crackability_csv(s: &BenchmarkSummary) -> String {
             "FAIL"
         }
     );
+    let _ = writeln!(
+        out,
+        "attack_9_shield,fast_stream_chaos_ratchet_verified,{},{}",
+        s.attack_9_shield.fast_stream_chaos_ratchet_verified,
+        if s.attack_9_shield.fast_stream_chaos_ratchet_verified {
+            "PASS"
+        } else {
+            "FAIL"
+        }
+    );
+    let _ = writeln!(
+        out,
+        "attack_9_shield,fast_stream_chunk0_chunk1_corr,{:.6},INFO",
+        s.attack_9_shield.fast_stream_chunk0_chunk1_corr
+    );
     for row in &s.kdf_memhard {
         let _ = writeln!(
             out,
@@ -1237,81 +1289,138 @@ fn format_markdown_report(s: &BenchmarkSummary) -> String {
         "| Target / Mode | Category | Classical Security | Quantum (Shor) Resistance | Audit Status |"
     );
     let _ = writeln!(md, "|---|---|---|---|---|");
+    let quad_status = if s.attack_9_shield.quad_rail_resilience_verified {
+        "**`PASS`**"
+    } else {
+        "**`FAIL`**"
+    };
     let _ = writeln!(
         md,
-        "| **`Shielded-Quad-KEM`** | **Shielded v3** | `>= 128-bit` (4-rail: X25519 + ML-KEM-768 + LattesFp + CnnLwe-768; 3-of-4 resilience verified={}) | **Resistant** (FIPS 203 ML-KEM-768 + CnnLwe-768 ~2^{:.1} quantum Core-SVP) | **`UNCRACKED`** |",
+        "| **`Shielded-Quad-KEM`** *(CLI default)* | **Shielded v3** | `>= 128-bit` (4-rail: X25519 + ML-KEM-768 + LattesFp + CnnLwe-768; 3-of-4 resilience verified={}) | **Resistant** (FIPS 203 ML-KEM-768 + CnnLwe-768 ~2^{:.1} quantum Core-SVP) | {quad_status} |",
         s.attack_9_shield.quad_rail_resilience_verified,
         s.attack_8_lwe.prod_quantum_log2_ops
     );
-    let cascade_audit_status = if s.attack_9_shield.outer_ct_gate_pass {
+    let cascade_audit_status = if !s.attack_9_shield.outer_rejects_before_inner_cnn {
+        "**`FAIL`** *(Attack 9 outer reject gate failed)*".to_string()
+    } else if s.attack_9_shield.outer_ct_gate_pass {
         format!(
-            "**`UNCRACKED`** *(Attack 9 outer Poly1305 CT gate: **PASS**, Welch `t = {:.2}`)*",
+            "**`PASS`** *(Attack 9 outer Poly1305 CT gate: **PASS**, Welch `t = {:.2}`)*",
             s.attack_9_shield.outer_forgery_welch_t
         )
     } else {
         format!(
-            "**`UNCRACKED`** *(Attack 9 outer Poly1305 CT gate: **WARN**, Welch `t = {:.2}`)*",
+            "**`WARN`** *(Attack 9 outer Poly1305 CT gate: **WARN**, Welch `t = {:.2}`)*",
             s.attack_9_shield.outer_forgery_welch_t
         )
     };
     let _ = writeln!(
         md,
-        "| **`Shield-Cascade-AEAD`** | **Shielded v3** | `256-bit` (outer ChaCha20-Poly1305 + inner CNN-v2; outer rejects before CNN={}) | **Resistant** (~128-bit Grover) | {cascade_audit_status} |",
+        "| **`Shield-Cascade-AEAD`** *(CLI default)* | **Shielded v3** | `256-bit` (outer ChaCha20-Poly1305 + inner CNN-v2; outer rejects before CNN={}) | **Resistant** (~128-bit Grover) | {cascade_audit_status} |",
         s.attack_9_shield.outer_rejects_before_inner_cnn
     );
+    let fast_chacha_status = if s.attack_9_shield.fast_stream_chaos_ratchet_verified {
+        format!(
+            "**`PASS`** *(per-64-KiB chaotic ratchet verified, corr `{:.4}`)*",
+            s.attack_9_shield.fast_stream_chunk0_chunk1_corr
+        )
+    } else {
+        "**`FAIL`** *(per-64-KiB chaotic ratchet failed)*".to_string()
+    };
     let _ = writeln!(
         md,
-        "| **`Shield-Fast-ChaCha`** | **Shielded v3** | `256-bit` (ChaCha20-Poly1305 keyed by `keyed BLAKE3 XOR cnn_kdf`) | **Resistant** (~128-bit Grover) | **`UNCRACKED`** |"
+        "| **`Shield-Fast-ChaCha`** | **Shielded v3** | `256-bit` (ChaCha20-Poly1305 with per-64-KiB chaotic attractor + keyed-`BLAKE3` dual forward ratchet) | **Resistant** (~128-bit Grover) | {fast_chacha_status} |"
     );
+    let dual_kdf_status = if s.attack_9_shield.dual_kdf_resilience_verified {
+        "**`PASS`**"
+    } else {
+        "**`FAIL`**"
+    };
     let _ = writeln!(
         md,
-        "| **`Shield-Dual-KDF`** | **Shielded v3** | `64 MiB` Argon2id + `64 MiB` `cnn_kdf_memhard` (half-collapse verified={}) | **Resistant** (dual memory-hard) | **`UNCRACKED`** |",
+        "| **`Shield-Dual-KDF`** | **Shielded v3** | `64 MiB` Argon2id + `64 MiB` `cnn_kdf_memhard` (half-collapse verified={}) | **Resistant** (dual memory-hard) | {dual_kdf_status} |",
         s.attack_9_shield.dual_kdf_resilience_verified
     );
+    let pq_hybrid_status = if s.attack_2_twist.validated_rejected
+        && s.attack_7_timing.blinding_invariant
+        && s.attack_8_lwe.fo_implicit_reject_verified
+    {
+        "**`PASS`**"
+    } else {
+        "**`FAIL`**"
+    };
     let _ = writeln!(
         md,
-        "| **`PqHybridChaos`** *(default)* | `ergodic` Production | `>= 128-bit` (3-rail: ChebyshevFp + LattesFp + CnnLwe-768) | **Resistant** (`CnnLwe-768` ~2^{:.1} quantum Core-SVP) | **`UNCRACKED`** |",
+        "| **`PqHybridChaos`** | Pure-Chaos v2 | `>= 128-bit` (3-rail: ChebyshevFp + LattesFp + CnnLwe-768; shared `CnnSponge` ROM) | **Resistant** (`CnnLwe-768` ~2^{:.1} quantum Core-SVP) | {pq_hybrid_status} |",
         s.attack_8_lwe.prod_quantum_log2_ops
     );
+    let lwe_status = if s.attack_8_lwe.fo_implicit_reject_verified {
+        "**`PASS`**"
+    } else {
+        "**`FAIL`**"
+    };
     let _ = writeln!(
         md,
-        "| **`CnnLwe-768`** | `ergodic` Production | `~{:.1}-bit` Core-SVP (BKZ-625, FO IND-CCA2 verified={}) | **Resistant** (`~{:.1}-bit` quantum Core-SVP) | **`UNCRACKED`** |",
+        "| **`CnnLwe-768`** | Pure-Chaos v2 | `~{:.1}-bit` Core-SVP (computed `BKZ-{}`, `m={}`; FO IND-CCA2 verified={}) | **Resistant** (`~{:.1}-bit` quantum Core-SVP) | {lwe_status} |",
         s.attack_8_lwe.prod_classical_log2_ops,
+        s.attack_8_lwe.prod_bkz_beta,
+        s.attack_8_lwe.prod_optimal_samples,
         s.attack_8_lwe.fo_implicit_reject_verified,
         s.attack_8_lwe.prod_quantum_log2_ops
     );
+    let hybrid_status = if s.attack_2_twist.validated_rejected
+        && s.attack_7_timing.blinding_invariant
+    {
+        "**`PASS`**"
+    } else {
+        "**`FAIL`**"
+    };
     let _ = writeln!(
         md,
-        "| **`HybridChaos`** | `ergodic` Production | `>= 128-bit` (ChebyshevFp-3072 + LattesFp-256) | Vulnerable to Shor (use `PqHybridChaos` for PQ) | **`UNCRACKED`** |"
+        "| **`HybridChaos`** | Pure-Chaos v2 | `>= 128-bit` (ChebyshevFp-3072 + LattesFp-256) | Vulnerable to Shor (use `Shielded-Quad-KEM` for PQ) | {hybrid_status} |"
     );
+    let cheby_status = if s.attack_2_twist.validated_rejected {
+        "**`PASS`**"
+    } else {
+        "**`FAIL`**"
+    };
     let _ = writeln!(
         md,
-        "| **`ChebyshevFp-3072`** | `ergodic` Production | `~128-bit` (GNFS / RFC 3526 Group 15; twist rejected={}) | Vulnerable to Shor | **`UNCRACKED`** |",
+        "| **`ChebyshevFp-3072`** | Pure-Chaos v2 | `~128-bit` (GNFS / RFC 3526 Group 15; twist rejected={}) | Vulnerable to Shor | {cheby_status} |",
         s.attack_2_twist.validated_rejected
     );
+    let lattes_status = if s.attack_7_timing.blinding_invariant {
+        "**`PASS`**"
+    } else {
+        "**`FAIL`**"
+    };
     let _ = writeln!(
         md,
-        "| **`LattesFp-256`** | `ergodic` Production | `~128-bit` (Pollard-rho; projective blinding verified={}) | Vulnerable to Shor | **`UNCRACKED`** |",
+        "| **`LattesFp-256`** | Pure-Chaos v2 | `~128-bit` (Pollard-rho; projective blinding verified={}) | Vulnerable to Shor | {lattes_status} |",
         s.attack_7_timing.blinding_invariant
     );
-    let cnn_audit_status = if s.attack_7_timing.constant_time_div_pass {
+    let cnn_diff_pass = (s.attack_6_differential.full_round_diff_ratio - 0.5).abs() < 0.05
+        && s.attack_6_differential.full_round_max_linear_bias < 0.08
+        && s.attack_6_differential.ratcheting_independent;
+    let cnn_audit_status = if !cnn_diff_pass {
+        "**`FAIL`** *(Attack 6 differential/linear/ratchet check failed)*".to_string()
+    } else if s.attack_7_timing.constant_time_div_pass {
         format!(
-            "**`UNCRACKED`** *(Attack 7 `Fp64::div_pos` CT audit: **PASS**, Welch `t = {:.2}`)*",
+            "**`PASS`** *(Attack 6 PASS; Attack 7 `Fp64::div_pos` CT audit: **PASS**, Welch `t = {:.2}`)*",
             s.attack_7_timing.welch_t_statistic
         )
     } else {
         format!(
-            "**`UNCRACKED`** *(Attack 7 `Fp64::div_pos` timing: **WARN**, Welch `t = {:.2}`; LLVM 128-bit cmov lowering)*",
+            "**`WARN`** *(Attack 6 PASS; Attack 7 `Fp64::div_pos` timing: **WARN**, Welch `t = {:.2}`)*",
             s.attack_7_timing.welch_t_statistic
         )
     };
     let _ = writeln!(
         md,
-        "| **`CNN-v2-Ratcheted`** | `ergodic` Production | `256-bit` key / `256-bit` tag (6/8 rounds, per-chunk ratchet, div-free `Fp64`) | **Resistant** (~128-bit Grover) | {cnn_audit_status} |"
+        "| **`CNN-v2-Ratcheted`** | Pure-Chaos v2 | `256-bit` key / `256-bit` tag (6/8 rounds, per-chunk ratchet, div-free `Fp64`) | **Resistant** (~128-bit Grover) | {cnn_audit_status} |"
     );
     let _ = writeln!(
         md,
-        "| **`MemHard-KDF`** (`cnn_kdf_memhard`) | `ergodic` Production | `64 MiB` data-independent Argon2i-style chaotic arena (`t=2`) | **Resistant** (memory-hard) | **`UNCRACKED`** |"
+        "| **`MemHard-KDF`** (`cnn_kdf_memhard`) | Pure-Chaos v2 | `64 MiB` data-independent Argon2i-style ARX+chaos arena (`t=2`) | **Resistant** (memory-hard) | {dual_kdf_status} |"
     );
     let _ = writeln!(
         md,
@@ -1593,6 +1702,29 @@ fn format_markdown_report(s: &BenchmarkSummary) -> String {
         s.attack_6_differential.chunk_0_vs_chunk_1_corr,
         s.attack_6_differential.ratcheting_independent
     );
+    let _ = writeln!(
+        md,
+        "\n#### Attack 6b: 3-Way Chaos-vs-ARX Ablation (`CnnSponge` Production State)\n"
+    );
+    let _ = writeln!(
+        md,
+        "| Mode | 1-Rd Diff | 1-Rd Bias | 2-Rd Diff | 6-Rd Diff | 6-Rd Bias | 64 KiB Entropy | NIST (7) |"
+    );
+    let _ = writeln!(md, "|---|---:|---:|---:|---:|---:|---:|---:|");
+    for m in &s.attack_6_differential.ablation_modes {
+        let _ = writeln!(
+            md,
+            "| {} | {:.4} | {:.4} | {:.4} | {:.4} | {:.4} | {:.5} | {}/7 |",
+            m.mode,
+            m.round_1_diff,
+            m.round_1_max_bias,
+            m.round_2_diff,
+            m.round_6_diff,
+            m.round_6_max_bias,
+            m.stream_64k_entropy,
+            m.nist_passes_out_of_7
+        );
+    }
 
     let _ = writeln!(
         md,
@@ -1634,10 +1766,12 @@ fn format_markdown_report(s: &BenchmarkSummary) -> String {
     );
     let _ = writeln!(
         md,
-        "- **Production `CnnLwe-768` (`dim={}, q={}, eta={}`):** Core-SVP work = **2^{:.1}** classical / **2^{:.1}** quantum gates; Fujisaki-Okamoto IND-CCA2 implicit rejection verified = **`{}`**",
+        "- **Production `CnnLwe-768` (`dim={}, q={}, eta={}`):** computed primal Core-SVP (`BKZ-{}`, `m={}`) = **2^{:.1}** classical / **2^{:.1}** quantum gates; Fujisaki-Okamoto IND-CCA2 implicit rejection verified = **`{}`**",
         s.attack_8_lwe.prod_dim,
         s.attack_8_lwe.prod_q,
         s.attack_8_lwe.prod_eta,
+        s.attack_8_lwe.prod_bkz_beta,
+        s.attack_8_lwe.prod_optimal_samples,
         s.attack_8_lwe.prod_classical_log2_ops,
         s.attack_8_lwe.prod_quantum_log2_ops,
         s.attack_8_lwe.fo_implicit_reject_verified
@@ -1674,6 +1808,12 @@ fn format_markdown_report(s: &BenchmarkSummary) -> String {
         s.attack_9_shield.dual_kdf_argon_surviving_avalanche,
         s.attack_9_shield.dual_kdf_chaos_surviving_avalanche,
         s.attack_9_shield.dual_kdf_resilience_verified
+    );
+    let _ = writeln!(
+        md,
+        "- **`FastChaCha` Per-64-KiB Chaotic Ratchet Audit:** chunk 0 vs chunk 1 Pearson corr = **{:.6}**, recipe-dependent & uncorrelated verified = **`{}`**",
+        s.attack_9_shield.fast_stream_chunk0_chunk1_corr,
+        s.attack_9_shield.fast_stream_chaos_ratchet_verified
     );
 
     md

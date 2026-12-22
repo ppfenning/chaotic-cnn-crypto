@@ -3,7 +3,7 @@ use chaos_bench::attacks::{
     attack_cnn_differential_and_linear_bias, attack_known_plaintext_v1_vs_v2,
     attack_lwe_toy_vs_production, attack_malleability_and_reduced_bruteforce,
     attack_scaled_bit_asymmetric_race, attack_shielded_resilience_and_ct_gate,
-    attack_timing_side_channel_audit,
+    attack_timing_side_channel_audit, estimate_mlwe_core_svp,
 };
 
 #[test]
@@ -159,6 +159,11 @@ fn attack_6_cnn_differential_linear_bias_and_ratcheting() {
         report.ratcheting_independent,
         "multi-chunk ratcheting independence check must pass: {report:?}"
     );
+    assert_eq!(report.ablation_modes.len(), 3);
+    assert_eq!(report.ablation_modes[0].mode, "Coupled-Chaos+ARX");
+    assert_eq!(report.ablation_modes[1].mode, "Chaos-Neurons-Only");
+    assert_eq!(report.ablation_modes[2].mode, "ARX-Only");
+    assert!(report.ablation_modes[0].stream_64k_entropy > 7.99);
 }
 
 #[test]
@@ -190,6 +195,12 @@ fn attack_8_lwe_toy_cracked_and_production_fo_verified() {
     assert_eq!(report.prod_dim, 768);
     assert_eq!(report.prod_q, 3329);
     assert_eq!(report.prod_eta, 2);
+    assert_eq!(report.prod_bkz_beta, 624);
+    assert_eq!(report.prod_optimal_samples, 658);
+    let (beta768, m768, cl768, qu768) = estimate_mlwe_core_svp(768, 768, 3329, 2);
+    assert_eq!((beta768, m768), (624, 658));
+    assert!((cl768 - 182.2).abs() < 0.2);
+    assert!((qu768 - 165.4).abs() < 0.2);
     assert!(
         report.prod_classical_log2_ops >= 180.0,
         "CnnLwe-768 classical Core-SVP work must be >= 2^180, got 2^{}",
@@ -217,6 +228,15 @@ fn attack_9_shielded_resilience_and_ct_gate() {
         (0.40..=0.60).contains(&report.quad_min_rail_avalanche),
         "Quad-KEM minimum surviving rail avalanche must be near 0.50, got {}",
         report.quad_min_rail_avalanche
+    );
+    assert!(
+        report.fast_stream_chaos_ratchet_verified,
+        "FastChaCha per-chunk chaotic ratchet verification must pass: {report:?}"
+    );
+    assert!(
+        report.fast_stream_chunk0_chunk1_corr.abs() < 0.05,
+        "FastChaCha chunk 0 vs chunk 1 correlation must be near 0, got {}",
+        report.fast_stream_chunk0_chunk1_corr
     );
     assert!(
         (0.40..=0.60).contains(&report.quad_max_rail_avalanche),

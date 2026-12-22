@@ -9,13 +9,14 @@ pub mod stats;
 pub mod v1_legacy;
 
 pub use attacks::{
-    BergamoReport, BruteForcePoint, DifferentialAuditReport, KnownPlaintextReport, LweAttackReport,
-    MalleabilityReport, RoundBiasPoint, ScalingPoint, ShieldAuditReport, TimingAuditReport,
-    TwistAttackReport, attack_bergamo_f64_chebyshev, attack_chebyshev_quadratic_twist,
-    attack_cnn_differential_and_linear_bias, attack_known_plaintext_v1_vs_v2,
-    attack_lwe_toy_vs_production, attack_malleability_and_reduced_bruteforce,
-    attack_scaled_bit_asymmetric_race, attack_shielded_resilience_and_ct_gate,
-    attack_timing_side_channel_audit,
+    AblationModeSummary, BergamoReport, BruteForcePoint, DifferentialAuditReport,
+    KnownPlaintextReport, LweAttackReport, MalleabilityReport, RoundBiasPoint, ScalingPoint,
+    ShieldAuditReport, TimingAuditReport, TwistAttackReport, attack_bergamo_f64_chebyshev,
+    attack_chebyshev_quadratic_twist, attack_cnn_differential_and_linear_bias,
+    attack_known_plaintext_v1_vs_v2, attack_lwe_toy_vs_production,
+    attack_malleability_and_reduced_bruteforce, attack_scaled_bit_asymmetric_race,
+    attack_shielded_resilience_and_ct_gate, attack_timing_side_channel_audit,
+    estimate_mlwe_core_svp,
 };
 pub use baselines::{
     BaselineError, aes256_gcm_roundtrip, chacha20_poly1305_roundtrip, ecc_p256_roundtrip,

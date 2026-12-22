@@ -12,8 +12,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use chaos_core::{
-    AeadSession, DEFAULT_RECIPE, FAST_RECIPE, Fp64, MapRegistry, MemHardParams, cnn_kdf,
-    cnn_kdf_memhard, open_payload, seal_payload,
+    AeadSession, CnnSponge, DEFAULT_RECIPE, FAST_RECIPE, Fp64, MapRegistry, MemHardParams,
+    SpongeMixMode, cnn_kdf, cnn_kdf_memhard, open_payload, seal_payload,
 };
 use chaos_kem::{
     CHEB_ELEM_LEN, cheb_decaps, cheb_eval_u128, cheb_keygen_from_seed, cheb_validate_element,
@@ -29,6 +29,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{RngCore, SeedableRng};
 use serde::{Deserialize, Serialize};
 
+use crate::stats::{run_nist_battery, shannon_entropy};
 use crate::v1_legacy::{V1Key, v1_encrypt_bytes};
 
 /// Result of Attack 1: Bergamo et al. (2005) `arccos`-lifting attack on real-valued `f64` Chebyshev.
@@ -112,7 +113,22 @@ pub struct RoundBiasPoint {
     pub max_linear_bias: f64,
 }
 
-/// Result of Attack 6: Reduced-round CNN differential/linear bias & multi-chunk key ratcheting audit.
+/// One mode row from Attack 6's 3-way chaos-vs-ARX ablation study.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AblationModeSummary {
+    pub mode: String,
+    pub round_1_diff: f64,
+    pub round_1_max_bias: f64,
+    pub round_2_diff: f64,
+    pub round_2_max_bias: f64,
+    pub round_6_diff: f64,
+    pub round_6_max_bias: f64,
+    pub stream_64k_entropy: f64,
+    pub nist_passes_out_of_7: usize,
+}
+
+/// Result of Attack 6: Reduced-round CNN differential/linear bias, 3-way chaos-vs-ARX ablation,
+/// and multi-chunk key ratcheting audit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DifferentialAuditReport {
     pub trials: usize,
@@ -121,6 +137,7 @@ pub struct DifferentialAuditReport {
     pub full_round_max_linear_bias: f64,
     pub chunk_0_vs_chunk_1_corr: f64,
     pub ratcheting_independent: bool,
+    pub ablation_modes: Vec<AblationModeSummary>,
 }
 
 /// Result of Attack 7: Welch's t-test timing side-channel audit on `Fp64::div_pos` and `LattesFp` blinding.
@@ -147,13 +164,16 @@ pub struct LweAttackReport {
     pub prod_dim: usize,
     pub prod_q: i64,
     pub prod_eta: i64,
+    pub prod_bkz_beta: usize,
+    pub prod_optimal_samples: usize,
     pub prod_classical_log2_ops: f64,
     pub prod_quantum_log2_ops: f64,
     pub fo_implicit_reject_verified: bool,
 }
 
 /// Result of Attack 9: Shielded v3 Quad-KEM 3-of-4 compromise resilience, Cascade outer
-/// constant-time Poly1305 forgery gate, and Dual-KDF half-collapse audit.
+/// constant-time Poly1305 forgery gate, FastChaCha per-chunk chaotic ratchet, and Dual-KDF
+/// half-collapse audit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShieldAuditReport {
     pub quad_min_rail_avalanche: f64,
@@ -169,6 +189,8 @@ pub struct ShieldAuditReport {
     pub outer_dense_mean_ns: f64,
     pub outer_forgery_welch_t: f64,
     pub outer_ct_gate_pass: bool,
+    pub fast_stream_chunk0_chunk1_corr: f64,
+    pub fast_stream_chaos_ratchet_verified: bool,
     pub dual_kdf_argon_surviving_avalanche: f64,
     pub dual_kdf_chaos_surviving_avalanche: f64,
     pub dual_kdf_resilience_verified: bool,
@@ -1113,96 +1135,78 @@ fn reduced_key_from_u64(val: u64) -> [u8; 32] {
 }
 
 // ============================================================================
-// Attack 6: Reduced-Round CNN Differential/Linear Bias & Key Ratcheting Audit
+// Attack 6: Reduced-Round CNN Differential/Linear Bias, Chaos-vs-ARX Ablation,
+//           & Key Ratcheting Audit (calling `chaos_core::CnnSponge` directly)
 // ============================================================================
 
-const AUDIT_GOLDEN_RATIO: u64 = 0x9E37_79B9_7F4A_7C15;
-
-#[inline]
-const fn audit_quarter_mix(a: u64, b: u64, c: u64, d: u64) -> (u64, u64, u64, u64) {
-    let a = a.wrapping_add(b).wrapping_add(d.wrapping_mul(d ^ 1));
-    let d = (d ^ a).rotate_left(32);
-    let c = c.wrapping_add(d).wrapping_add(b.wrapping_mul(b ^ 1));
-    let b = (b ^ c).rotate_left(24);
-    let a = a.wrapping_add(b).wrapping_add(c.wrapping_mul(c ^ 1));
-    let d = (d ^ a).rotate_left(16);
-    let c = c.wrapping_add(d).wrapping_add(a.wrapping_mul(a ^ 1));
-    let b = (b ^ c).rotate_left(63);
-    (a, b, c, d)
-}
-
-#[inline]
-const fn audit_diffuse_state(s: [u64; 8], round_const: u64) -> [u64; 8] {
-    let s0 = s[0] ^ round_const;
-    let s4 = s[4].wrapping_add(round_const.rotate_left(19));
-    let (a0, b0, c0, d0) = audit_quarter_mix(s0, s[1], s[2], s[3]);
-    let (a1, b1, c1, d1) = audit_quarter_mix(s4, s[5], s[6], s[7]);
-    let (x0, x1, x2, x3) = audit_quarter_mix(a0, b1, c0, d1);
-    let (x4, x5, x6, x7) = audit_quarter_mix(a1, b0, c1, d0);
-    [x0, x1, x2, x3, x4, x5, x6, x7]
-}
-
-fn eval_cnn_reduced_rounds(
+fn eval_round_bias_for_mode(
     base_state: &[u64; 8],
-    weights: &[[u64; 8]],
     registry: &MapRegistry,
-    in_lo: u64,
-    in_hi: u64,
+    masks: &[(u128, u128)],
+    n_trials: usize,
     rounds: usize,
-) -> (u64, u64) {
-    // Pre-instantiate neurons from `base_state` BEFORE absorbing chosen input words
-    // so reduced-round diffusion mirrors `CnnSponge::absorb_block` rather than
-    // pre-mixing input bits through `derive_map_seed`.
-    let Ok(mut neurons) = registry.instantiate_recipe(&DEFAULT_RECIPE, base_state) else {
-        return (base_state[0] ^ in_lo, base_state[1] ^ in_hi);
-    };
+    mode: SpongeMixMode,
+) -> RoundBiasPoint {
+    let mut rng = ChaCha20Rng::from_seed([0x62u8; 32]);
+    let mut flipped_bits_total: u64 = 0;
+    let mut linear_matches = vec![0u64; masks.len()];
 
-    let mut state = *base_state;
-    state[0] ^= in_lo;
-    state[1] ^= in_hi;
-    if rounds == 0 {
-        return (state[0], state[1]);
-    }
-    let mut refractory = vec![0u64; neurons.len()];
+    for t in 0..n_trials {
+        let in_lo = rng.next_u64();
+        let in_hi = rng.next_u64();
+        let flip_bit = t % 128;
+        let (in_lo2, in_hi2) = if flip_bit < 64 {
+            (in_lo ^ (1u64 << flip_bit), in_hi)
+        } else {
+            (in_lo, in_hi ^ (1u64 << (flip_bit - 64)))
+        };
 
-    // FP bend: localized reduced-round CNN permutation loop mirroring `CnnSponge::cnn_permute`.
-    for round in 0..rounds {
-        let perturbation = state[6] ^ state[7];
-        for ((neuron, refr), w) in neurons
-            .iter_mut()
-            .zip(refractory.iter_mut())
-            .zip(weights.iter())
-        {
-            let (next_neuron, sample) = neuron.step(perturbation);
-            *neuron = next_neuron;
+        let (out_lo, out_hi) = CnnSponge::eval_reduced_round_rate(
+            base_state,
+            &DEFAULT_RECIPE,
+            registry,
+            in_lo,
+            in_hi,
+            rounds,
+            mode,
+        )
+        .expect("DEFAULT_RECIPE must succeed in default MapRegistry");
+        let (out_lo2, out_hi2) = CnnSponge::eval_reduced_round_rate(
+            base_state,
+            &DEFAULT_RECIPE,
+            registry,
+            in_lo2,
+            in_hi2,
+            rounds,
+            mode,
+        )
+        .expect("DEFAULT_RECIPE must succeed in default MapRegistry");
 
-            let excitation = sample
-                .as_slice()
-                .iter()
-                .enumerate()
-                .fold(0u64, |acc, (idx, &word)| {
-                    acc ^ word.rotate_left(((idx * 21) & 63) as u32)
-                });
-            let u = excitation.wrapping_sub(*refr);
+        flipped_bits_total +=
+            u64::from((out_lo ^ out_lo2).count_ones() + (out_hi ^ out_hi2).count_ones());
 
-            for (lane, &weight) in state.iter_mut().zip(w.iter()) {
-                let prod = (u as u128).wrapping_mul(weight as u128);
-                let folded = (prod as u64) ^ ((prod >> 64) as u64);
-                *lane = lane.wrapping_add(folded);
+        let in_128 = u128::from(in_lo) | (u128::from(in_hi) << 64);
+        let out_128 = u128::from(out_lo) | (u128::from(out_hi) << 64);
+        for (cnt, &(m_in, m_out)) in linear_matches.iter_mut().zip(masks.iter()) {
+            let p_in = (in_128 & m_in).count_ones() & 1;
+            let p_out = (out_128 & m_out).count_ones() & 1;
+            if p_in == p_out {
+                *cnt += 1;
             }
-
-            *refr = (*refr >> 1)
-                .wrapping_add(*refr >> 2)
-                .wrapping_add(u >> 2);
         }
-
-        let rc = (round as u64)
-            .wrapping_add(1)
-            .wrapping_mul(AUDIT_GOLDEN_RATIO);
-        state = audit_diffuse_state(state, rc);
     }
 
-    (state[0], state[1])
+    let diff_bit_flip_ratio = (flipped_bits_total as f64) / ((n_trials as f64) * 128.0);
+    let max_linear_bias = linear_matches
+        .iter()
+        .map(|&cnt| ((cnt as f64) / (n_trials as f64) - 0.5).abs())
+        .fold(0.0f64, f64::max);
+
+    RoundBiasPoint {
+        rounds,
+        diff_bit_flip_ratio,
+        max_linear_bias,
+    }
 }
 
 fn pearson_corr_bytes(a: &[u8], b: &[u8]) -> f64 {
@@ -1246,25 +1250,6 @@ pub fn attack_cnn_differential_and_linear_bias(trials: usize) -> DifferentialAud
         0xC0AC_29B7_C97C_50DD,
         0x3F84_D5B5_B547_0917,
     ];
-    let weights: Vec<[u64; 8]> = (0..DEFAULT_RECIPE.len())
-        .map(|idx| {
-            let rc = (idx as u64)
-                .wrapping_add(1)
-                .wrapping_mul(AUDIT_GOLDEN_RATIO)
-                ^ 0x243F_6A88_85A3_08D3;
-            let mixed = audit_diffuse_state(audit_diffuse_state(base_state, rc), rc.rotate_left(29));
-            [
-                mixed[0] | 1,
-                mixed[1] | 1,
-                mixed[2] | 1,
-                mixed[3] | 1,
-                mixed[4] | 1,
-                mixed[5] | 1,
-                mixed[6] | 1,
-                mixed[7] | 1,
-            ]
-        })
-        .collect();
 
     // 32 linear mask pairs: first 16 are single-bit identity masks (exposing 0-round linearity),
     // next 16 are deterministic multi-bit masks.
@@ -1284,59 +1269,75 @@ pub fn attack_cnn_differential_and_linear_bias(trials: usize) -> DifferentialAud
         .collect();
 
     let round_counts = [0usize, 1, 2, 4, 6];
-    let mut round_points = Vec::with_capacity(round_counts.len());
-
-    // FP bend: deterministic trial accumulation across reduced round counts.
-    for &r in &round_counts {
-        let mut rng = ChaCha20Rng::from_seed([0x62u8; 32]);
-        let mut flipped_bits_total: u64 = 0;
-        let mut linear_matches = vec![0u64; masks.len()];
-
-        for t in 0..n_trials {
-            let in_lo = rng.next_u64();
-            let in_hi = rng.next_u64();
-            let flip_bit = t % 128;
-            let (in_lo2, in_hi2) = if flip_bit < 64 {
-                (in_lo ^ (1u64 << flip_bit), in_hi)
-            } else {
-                (in_lo, in_hi ^ (1u64 << (flip_bit - 64)))
-            };
-
-            let (out_lo, out_hi) =
-                eval_cnn_reduced_rounds(&base_state, &weights, &registry, in_lo, in_hi, r);
-            let (out_lo2, out_hi2) =
-                eval_cnn_reduced_rounds(&base_state, &weights, &registry, in_lo2, in_hi2, r);
-
-            flipped_bits_total +=
-                u64::from((out_lo ^ out_lo2).count_ones() + (out_hi ^ out_hi2).count_ones());
-
-            let in_128 = u128::from(in_lo) | (u128::from(in_hi) << 64);
-            let out_128 = u128::from(out_lo) | (u128::from(out_hi) << 64);
-            for (cnt, &(m_in, m_out)) in linear_matches.iter_mut().zip(masks.iter()) {
-                let p_in = (in_128 & m_in).count_ones() & 1;
-                let p_out = (out_128 & m_out).count_ones() & 1;
-                if p_in == p_out {
-                    *cnt += 1;
-                }
-            }
-        }
-
-        let diff_bit_flip_ratio = (flipped_bits_total as f64) / ((n_trials as f64) * 128.0);
-        let max_linear_bias = linear_matches
-            .iter()
-            .map(|&cnt| ((cnt as f64) / (n_trials as f64) - 0.5).abs())
-            .fold(0.0f64, f64::max);
-
-        round_points.push(RoundBiasPoint {
-            rounds: r,
-            diff_bit_flip_ratio,
-            max_linear_bias,
-        });
-    }
+    let round_points: Vec<RoundBiasPoint> = round_counts
+        .iter()
+        .map(|&r| {
+            eval_round_bias_for_mode(
+                &base_state,
+                &registry,
+                &masks,
+                n_trials,
+                r,
+                SpongeMixMode::CoupledChaosAndArx,
+            )
+        })
+        .collect();
 
     let (full_round_diff_ratio, full_round_max_linear_bias) = round_points
         .last()
         .map_or((0.0, 0.5), |pt| (pt.diff_bit_flip_ratio, pt.max_linear_bias));
+
+    // 3-way Chaos-vs-ARX ablation study directly on `CnnSponge`.
+    let ablation_trials = n_trials.min(256);
+    let ablation_key = [0x65u8; 32];
+    let ablation_nonce = [0x66u8; 24];
+    let ablation_modes: Vec<AblationModeSummary> = [
+        ("Coupled-Chaos+ARX", SpongeMixMode::CoupledChaosAndArx),
+        ("Chaos-Neurons-Only", SpongeMixMode::ChaosNeuronsOnly),
+        ("ARX-Only", SpongeMixMode::ArxOnly),
+    ]
+    .into_iter()
+    .map(|(label, mode)| {
+        let r1 = eval_round_bias_for_mode(&base_state, &registry, &masks, ablation_trials, 1, mode);
+        let r2 = eval_round_bias_for_mode(&base_state, &registry, &masks, ablation_trials, 2, mode);
+        let r6 = eval_round_bias_for_mode(&base_state, &registry, &masks, ablation_trials, 6, mode);
+        let stream = CnnSponge::squeeze_ablation_stream(
+            &ablation_key,
+            &ablation_nonce,
+            &DEFAULT_RECIPE,
+            &registry,
+            mode,
+            65_536,
+        )
+        .expect("ablation stream must succeed");
+        let entropy = shannon_entropy(&stream);
+        let nist = run_nist_battery(&stream);
+        let nist_passes = [
+            nist.monobit_p,
+            nist.block_freq_p,
+            nist.runs_p,
+            nist.longest_run_p,
+            nist.cusum_p,
+            nist.approx_entropy_p,
+            nist.dft_spectral_p,
+        ]
+        .into_iter()
+        .filter(|&p| p >= 0.01)
+        .count();
+
+        AblationModeSummary {
+            mode: label.to_string(),
+            round_1_diff: r1.diff_bit_flip_ratio,
+            round_1_max_bias: r1.max_linear_bias,
+            round_2_diff: r2.diff_bit_flip_ratio,
+            round_2_max_bias: r2.max_linear_bias,
+            round_6_diff: r6.diff_bit_flip_ratio,
+            round_6_max_bias: r6.max_linear_bias,
+            stream_64k_entropy: entropy,
+            nist_passes_out_of_7: nist_passes,
+        }
+    })
+    .collect();
 
     // Multi-chunk ratcheting independence check on identical all-zero chunks.
     let key = [0x63u8; 32];
@@ -1362,6 +1363,7 @@ pub fn attack_cnn_differential_and_linear_bias(trials: usize) -> DifferentialAud
         full_round_max_linear_bias,
         chunk_0_vs_chunk_1_corr,
         ratcheting_independent,
+        ablation_modes,
     }
 }
 
@@ -1527,6 +1529,49 @@ pub fn attack_timing_side_channel_audit(samples: usize) -> TimingAuditReport {
 // Attack 8: Toy LWE Lattice / Short-Error Search vs Production CnnLwe-768
 // ============================================================================
 
+/// Programmatic Alkim et al. (USENIX Security 2016) primal-attack Core-SVP BKZ estimator
+/// for Module-LWE (`dim = n * k`, `max_samples`, modulus `q`, centered binomial parameter `eta`).
+///
+/// Returns `(optimal_bkz_beta, optimal_samples_m, classical_log2_ops, quantum_log2_ops)`.
+pub fn estimate_mlwe_core_svp(
+    dim: usize,
+    max_samples: usize,
+    q: u32,
+    eta: u32,
+) -> (usize, usize, f64, f64) {
+    let sigma = (f64::from(eta) / 2.0).sqrt();
+    let ln_q = f64::from(q).ln();
+    let mut best_beta = usize::MAX;
+    let mut best_m = max_samples;
+
+    for m in 64..=max_samples {
+        let d = dim + m + 1;
+        let mut lo = 50usize;
+        let mut hi = d;
+        while lo < hi {
+            let b = lo + (hi - lo) / 2;
+            let bf = b as f64;
+            let ln_delta = ((PI * bf).ln() / bf + (bf / (2.0 * PI * core::f64::consts::E)).ln())
+                / (2.0 * (bf - 1.0));
+            let lhs = (sigma * bf.sqrt()).ln();
+            let rhs = (2.0 * bf - (d as f64) - 1.0) * ln_delta + (m as f64) * ln_q / (d as f64);
+            if lhs <= rhs {
+                hi = b;
+            } else {
+                lo = b + 1;
+            }
+        }
+        if lo < best_beta {
+            best_beta = lo;
+            best_m = m;
+        }
+    }
+
+    let classical = (0.292 * (best_beta as f64) * 10.0).round() / 10.0;
+    let quantum = (0.265 * (best_beta as f64) * 10.0).round() / 10.0;
+    (best_beta, best_m, classical, quantum)
+}
+
 #[inline]
 const fn centered_mod_i64(x: i64, q: i64) -> i64 {
     let r = x.rem_euclid(q);
@@ -1630,6 +1675,9 @@ pub fn attack_lwe_toy_vs_production() -> LweAttackReport {
         Err(_) => false,
     };
 
+    let (prod_bkz_beta, prod_optimal_samples, prod_classical_log2_ops, prod_quantum_log2_ops) =
+        estimate_mlwe_core_svp(768, 768, Q as u32, ETA as u32);
+
     LweAttackReport {
         toy_dim: TOY_DIM,
         toy_q: Q,
@@ -1639,10 +1687,10 @@ pub fn attack_lwe_toy_vs_production() -> LweAttackReport {
         prod_dim: 768,
         prod_q: Q,
         prod_eta: ETA,
-        // Core-SVP BKZ-625 cost for Module-LWE (n=256, k=3, q=3329, eta=2):
-        // Classical sieving ~2^(0.292 * 625) = 2^182.5; Quantum sieving ~2^(0.265 * 625) = 2^165.6.
-        prod_classical_log2_ops: 182.5,
-        prod_quantum_log2_ops: 165.6,
+        prod_bkz_beta,
+        prod_optimal_samples,
+        prod_classical_log2_ops,
+        prod_quantum_log2_ops,
         fo_implicit_reject_verified,
     }
 }
@@ -2029,6 +2077,50 @@ pub fn attack_shielded_resilience_and_ct_gate(samples: usize) -> ShieldAuditRepo
         && (0.40..=0.60).contains(&dual_kdf_argon_surviving_avalanche)
         && (0.40..=0.60).contains(&dual_kdf_chaos_surviving_avalanche);
 
+    // Pillar 2b: FastChaCha per-chunk chaotic ratchet verification
+    let (fast_stream_chunk0_chunk1_corr, fast_stream_chaos_ratchet_verified) = {
+        let f_key = [0x9Au8; 32];
+        let f_nonce = [0x9Bu8; 24];
+        let f_aad = b"fast-ratchet-verify";
+        let f_zeros = vec![0u8; 65_536];
+        let s_fast = ShieldAeadSession::new(
+            ShieldStreamProfile::FastChaCha,
+            &f_key,
+            &f_nonce,
+            f_aad,
+            &FAST_RECIPE,
+            &registry,
+        );
+        let s_def = ShieldAeadSession::new(
+            ShieldStreamProfile::FastChaCha,
+            &f_key,
+            &f_nonce,
+            f_aad,
+            &DEFAULT_RECIPE,
+            &registry,
+        );
+        match (s_fast, s_def) {
+            (Ok(sf0), Ok(sd0)) => match (
+                sf0.seal_chunk(0, false, &f_zeros),
+                sd0.seal_chunk(0, false, &f_zeros),
+            ) {
+                (Ok((sf1, fc0)), Ok((sd1, dc0))) => match (
+                    sf1.seal_chunk(1, true, &f_zeros),
+                    sd1.seal_chunk(1, true, &f_zeros),
+                ) {
+                    (Ok((_, fc1)), Ok((_, dc1))) => {
+                        let corr = pearson_corr_bytes(&fc0[..65_536], &fc1[..65_536]);
+                        let ok = fc0 != dc0 && fc1 != dc1 && fc0 != fc1 && corr.abs() < 0.05;
+                        (corr, ok)
+                    }
+                    _ => (1.0, false),
+                },
+                _ => (1.0, false),
+            },
+            _ => (1.0, false),
+        }
+    };
+
     ShieldAuditReport {
         quad_min_rail_avalanche,
         quad_max_rail_avalanche,
@@ -2043,6 +2135,8 @@ pub fn attack_shielded_resilience_and_ct_gate(samples: usize) -> ShieldAuditRepo
         outer_dense_mean_ns,
         outer_forgery_welch_t,
         outer_ct_gate_pass,
+        fast_stream_chunk0_chunk1_corr,
+        fast_stream_chaos_ratchet_verified,
         dual_kdf_argon_surviving_avalanche,
         dual_kdf_chaos_surviving_avalanche,
         dual_kdf_resilience_verified,
