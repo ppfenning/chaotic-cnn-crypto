@@ -10,19 +10,21 @@ use chaos_kem::{
     KemMode, decode_encrypted_secret_key, decode_public_key, decode_secret_key,
     decode_symmetric_key, encode_encrypted_secret_key, encode_public_key, encode_secret_key,
     encode_symmetric_key, is_encrypted_secret_key_pem, keygen_from_seed,
+    peek_encrypted_secret_key_kdf_params,
 };
 use chaos_shield::{
     QuadSecretKey, ShieldAeadSession, ShieldError, ShieldStreamProfile,
     decode_encrypted_quad_secret_key, decode_quad_public_key, decode_quad_secret_key,
     encode_encrypted_quad_secret_key, encode_quad_public_key, encode_quad_secret_key,
     is_encrypted_quad_secret_key_pem, is_quad_public_key_pem, is_quad_secret_key_pem,
-    quad_keygen_from_seed,
+    peek_encrypted_quad_secret_key_kdf_params, quad_keygen_from_seed,
 };
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::wire::{
-    CliError, DecryptKey, EncryptKey, MAX_RECIPE_LEN, NONCE_LEN, WIRE_MAGIC, WireHeader, WireMode,
-    derive_decrypt_key, inspect_header, prepare_encrypt_header,
+    CliError, DecryptKey, EncryptKey, KdfLimits, MAX_RECIPE_LEN, MIN_RECIPE_LEN, NONCE_LEN,
+    WIRE_MAGIC, WireHeader, WireMode, derive_decrypt_key_with_limits, inspect_header,
+    prepare_encrypt_header,
 };
 
 /// Keygen mode selector for the CLI edge.
@@ -275,7 +277,7 @@ fn read_exact_header_bytes<R: Read>(reader: &mut R) -> Result<(WireHeader, Vec<u
     }
     let mode = WireMode::from_byte(prefix[5])?;
     let map_count = prefix[6] as usize;
-    if map_count == 0 || map_count > MAX_RECIPE_LEN {
+    if !(MIN_RECIPE_LEN..=MAX_RECIPE_LEN).contains(&map_count) {
         return Err(CliError::InvalidRecipe);
     }
 
@@ -555,6 +557,7 @@ pub enum EncryptKeySource<'a> {
     RecipientPath {
         path: &'a Path,
         shielded: bool,
+        pure_chaos: bool,
         fast_stream: bool,
     },
     SymmetricPath {
@@ -597,10 +600,17 @@ pub fn run_encrypt(
         EncryptKeySource::RecipientPath {
             path,
             shielded,
+            pure_chaos,
             fast_stream,
         } => {
             let pem = fs::read_to_string(path).map_err(io_err)?;
             if is_quad_public_key_pem(&pem) {
+                if pure_chaos {
+                    return Err(CliError::InvalidArguments(
+                        "--pure-chaos cannot be used with a shielded-pq recipient public key"
+                            .to_string(),
+                    ));
+                }
                 let pk = decode_quad_public_key(&pem)?;
                 let profile = if fast_stream {
                     ShieldStreamProfile::FastChaCha
@@ -616,13 +626,13 @@ pub fn run_encrypt(
             } else {
                 if fast_stream {
                     return Err(CliError::InvalidArguments(
-                        "--fast-stream is only supported with shielded modes (shielded-pq recipient or --shielded passphrase)"
+                        "--fast-stream is only supported with shielded modes (shielded-pq recipient or shielded passphrase)"
                             .to_string(),
                     ));
                 }
                 if shielded {
                     return Err(CliError::InvalidArguments(
-                        "--shielded with --recipient requires a shielded-pq public key (generate with `ergodic keygen --kem shielded-pq`)"
+                        "--shielded with --recipient requires a shielded-pq public key (generate with `ergodic keygen`)"
                             .to_string(),
                     ));
                 }
@@ -754,13 +764,14 @@ pub fn run_encrypt(
     }
 }
 
-/// Stream-decrypt from `input` (or stdin) to `output` (or stdout).
+/// Stream-decrypt from `input` (or stdin) to `output` (or stdout) under `kdf_limits`.
 ///
-/// Validates header, key/mode compatibility, and AEAD initialization before creating any
-/// output file, and writes file output atomically via a sibling temp file so failures
-/// never leave partial plaintext at `output`.
+/// Validates header, KDF DoS bounds, key/mode compatibility, and AEAD initialization before creating
+/// any output file, and writes file output atomically via a sibling temp file so failures never leave
+/// partial plaintext at `output`.
 pub fn run_decrypt(
     key_source: DecryptKeySource<'_>,
+    kdf_limits: KdfLimits,
     input: Option<&Path>,
     output: Option<&Path>,
 ) -> Result<(), CliError> {
@@ -778,6 +789,8 @@ pub fn run_decrypt(
             let pem = Zeroizing::new(fs::read_to_string(path).map_err(io_err)?);
             if is_encrypted_quad_secret_key_pem(&pem) {
                 let pass_src = passphrase.ok_or(CliError::PassphraseRequired)?;
+                let params = peek_encrypted_quad_secret_key_kdf_params(&pem)?;
+                kdf_limits.check(params)?;
                 let pass_bytes = read_passphrase(pass_src)?;
                 let sk = decode_encrypted_quad_secret_key(&pem, &pass_bytes)?;
                 LoadedDecryptKey::ShieldedIdentity(Box::new(sk))
@@ -786,6 +799,8 @@ pub fn run_decrypt(
                 LoadedDecryptKey::ShieldedIdentity(Box::new(sk))
             } else if is_encrypted_secret_key_pem(&pem) {
                 let pass_src = passphrase.ok_or(CliError::PassphraseRequired)?;
+                let params = peek_encrypted_secret_key_kdf_params(&pem)?;
+                kdf_limits.check(params)?;
                 let pass_bytes = read_passphrase(pass_src)?;
                 let sk = decode_encrypted_secret_key(&pem, &pass_bytes)?;
                 LoadedDecryptKey::Identity(Box::new(sk))
@@ -813,11 +828,12 @@ pub fn run_decrypt(
     fn decrypt_from_reader<R: Read>(
         reader: &mut R,
         key_ref: DecryptKey<'_>,
+        kdf_limits: KdfLimits,
         registry: &MapRegistry,
         output: Option<&Path>,
     ) -> Result<(), CliError> {
         let (header, header_bytes) = read_exact_header_bytes(reader)?;
-        let payload_key = derive_decrypt_key(&header, key_ref)?;
+        let payload_key = derive_decrypt_key_with_limits(&header, key_ref, kdf_limits)?;
 
         enum DecryptSession {
             PureChaos(AeadSession),
@@ -875,12 +891,12 @@ pub fn run_decrypt(
     match input {
         Some(in_path) => {
             let mut reader = BufReader::new(File::open(in_path).map_err(io_err)?);
-            decrypt_from_reader(&mut reader, key_ref, &registry, output)
+            decrypt_from_reader(&mut reader, key_ref, kdf_limits, &registry, output)
         }
         None => {
             let stdin = io::stdin();
             let mut reader = BufReader::new(stdin.lock());
-            decrypt_from_reader(&mut reader, key_ref, &registry, output)
+            decrypt_from_reader(&mut reader, key_ref, kdf_limits, &registry, output)
         }
     }
 }

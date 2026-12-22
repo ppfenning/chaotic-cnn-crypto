@@ -7,7 +7,10 @@ use chaos_cli::io_edge::{
     DecryptKeySource, EncryptKeySource, KeygenMode, PassphraseSource, run_decrypt, run_encrypt,
     run_inspect, run_keygen,
 };
-use chaos_cli::wire::{CliError, kdf_params_from_mib, parse_map_recipe};
+use chaos_cli::wire::{
+    CliError, DEFAULT_MAX_DECRYPT_KDF_MIB, DEFAULT_MAX_DECRYPT_KDF_PASSES, KdfLimits,
+    kdf_params_from_mib, parse_map_recipe,
+};
 use chaos_core::DEFAULT_RECIPE;
 use chaos_kem::KemMode;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -16,7 +19,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[command(
     name = "ergodic",
     version,
-    about = "Pure-chaos Chaotic Neural Network (CNN) authenticated file encryption"
+    about = "Chaotic Neural Network (CNN) & post-quantum hybrid authenticated file encryption (Shielded v3 default)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -57,21 +60,21 @@ impl From<CliKem> for KeygenMode {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Generate pure-chaos public/private or symmetric key files.
+    /// Generate Shielded v3 (default) or Pure-Chaos v2 key files.
     Keygen {
-        /// Key mode to generate.
-        #[arg(long = "kem", value_enum, default_value_t = CliKem::PqHybridChaos)]
+        /// Key mode to generate (default: shielded-pq).
+        #[arg(long = "kem", value_enum, default_value_t = CliKem::ShieldedPq)]
         kem: CliKem,
 
         /// Base output path (writes <path>.key and, for asymmetric modes, <path>.pub).
         #[arg(short = 'o', long = "output")]
         output: PathBuf,
 
-        /// Protect the generated secret key with a passphrase read from a file.
+        /// Protect the generated secret key with a passphrase read from a file (preferred on multi-user systems).
         #[arg(long = "passphrase-file", conflicts_with = "passphrase_env")]
         passphrase_file: Option<PathBuf>,
 
-        /// Protect the generated secret key with a passphrase read from an environment variable.
+        /// Protect the generated secret key with a passphrase read from an environment variable (prefer --passphrase-file on multi-user systems).
         #[arg(long = "passphrase-env", conflicts_with = "passphrase_file")]
         passphrase_env: Option<String>,
 
@@ -105,14 +108,14 @@ enum Commands {
         )]
         key_file: Option<PathBuf>,
 
-        /// Encrypt in keyfile-free passphrase mode using a passphrase file.
+        /// Encrypt in keyfile-free passphrase mode using a passphrase file (preferred on multi-user systems).
         #[arg(
             long = "passphrase-file",
             conflicts_with_all = ["recipient", "symmetric", "key_file", "passphrase_env"]
         )]
         passphrase_file: Option<PathBuf>,
 
-        /// Encrypt in keyfile-free passphrase mode using an environment variable.
+        /// Encrypt in keyfile-free passphrase mode using an environment variable (prefer --passphrase-file on multi-user systems).
         #[arg(
             long = "passphrase-env",
             conflicts_with_all = ["recipient", "symmetric", "key_file", "passphrase_file"]
@@ -123,11 +126,15 @@ enum Commands {
         #[arg(long = "kdf-mib", default_value_t = 64)]
         kdf_mib: u32,
 
-        /// Enable Shielded v3 defense-in-depth (Argon2id + cnn_kdf_memhard & ChaCha20-Poly1305 cascade).
-        #[arg(long = "shielded")]
+        /// Explicitly select Shielded v3 defense-in-depth (now default for passphrase and symmetric modes).
+        #[arg(long = "shielded", conflicts_with = "pure_chaos")]
         shielded: bool,
 
-        /// Use the fast single-pass ChaCha20-Poly1305 stream (dual-PRF keyed) for shielded modes.
+        /// Opt into standalone Pure-Chaos v2 mode (research / secondary layer only; no external crypto primitives).
+        #[arg(long = "pure-chaos", conflicts_with_all = ["shielded", "fast_stream"])]
+        pure_chaos: bool,
+
+        /// Use per-chunk chaos-ratcheted ChaCha20-Poly1305 streaming for shielded modes.
         #[arg(long = "fast-stream")]
         fast_stream: bool,
 
@@ -173,12 +180,20 @@ enum Commands {
         )]
         passphrase_file: Option<PathBuf>,
 
-        /// Passphrase environment variable (for keyfile-free passphrase mode or unlocking an encrypted --identity).
+        /// Passphrase environment variable (prefer --passphrase-file on multi-user systems).
         #[arg(
             long = "passphrase-env",
             conflicts_with_all = ["symmetric", "key_file", "passphrase_file"]
         )]
         passphrase_env: Option<String>,
+
+        /// Maximum KDF memory cost in MiB permitted for unauthenticated headers/keyfiles (DoS ceiling).
+        #[arg(long = "max-kdf-mib", default_value_t = DEFAULT_MAX_DECRYPT_KDF_MIB)]
+        max_kdf_mib: u32,
+
+        /// Maximum KDF pass count permitted for unauthenticated headers/keyfiles (DoS ceiling).
+        #[arg(long = "max-kdf-passes", default_value_t = DEFAULT_MAX_DECRYPT_KDF_PASSES)]
+        max_kdf_passes: u32,
 
         /// Input ciphertext file path (defaults to stdin).
         #[arg(short = 'i', long = "input")]
@@ -233,6 +248,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             passphrase_env,
             kdf_mib,
             shielded,
+            pure_chaos,
             fast_stream,
             maps,
             input,
@@ -244,16 +260,18 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             };
             let pass_src =
                 resolve_passphrase_source(passphrase_file.as_deref(), passphrase_env.as_deref())?;
+            let use_shielded = !pure_chaos;
             let key_source = match (recipient.as_deref(), symmetric, key_file.as_deref(), pass_src)
             {
                 (Some(pub_path), false, None, None) => EncryptKeySource::RecipientPath {
                     path: pub_path,
                     shielded,
+                    pure_chaos,
                     fast_stream,
                 },
                 (None, true, Some(sym_path), None) => EncryptKeySource::SymmetricPath {
                     path: sym_path,
-                    shielded,
+                    shielded: use_shielded,
                     fast_stream,
                 },
                 (None, false, None, Some(source)) => {
@@ -261,7 +279,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                     EncryptKeySource::Passphrase {
                         source,
                         params,
-                        shielded,
+                        shielded: use_shielded,
                         fast_stream,
                     }
                 }
@@ -280,9 +298,12 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             key_file,
             passphrase_file,
             passphrase_env,
+            max_kdf_mib,
+            max_kdf_passes,
             input,
             output,
         } => {
+            let kdf_limits = KdfLimits::from_mib_and_passes(max_kdf_mib, max_kdf_passes)?;
             let pass_src =
                 resolve_passphrase_source(passphrase_file.as_deref(), passphrase_env.as_deref())?;
             let key_source = match (identity.as_deref(), symmetric, key_file.as_deref(), pass_src) {
@@ -299,7 +320,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                     ));
                 }
             };
-            run_decrypt(key_source, input.as_deref(), output.as_deref())
+            run_decrypt(key_source, kdf_limits, input.as_deref(), output.as_deref())
         }
         Commands::Inspect { input } => {
             let summary = run_inspect(input.as_deref())?;

@@ -146,6 +146,32 @@ pub fn encode_encrypted_quad_secret_key(
     ))
 }
 
+/// Inspect the unauthenticated KDF cost parameters of a `CHAOS ENCRYPTED SECRET KEY` PEM block
+/// (`TAG_ENC_SK_QUAD = 0x31`) before allocating any memory-hard KDF arena.
+pub fn peek_encrypted_quad_secret_key_kdf_params(pem: &str) -> Result<MemHardParams, ShieldError> {
+    let (tag, mut payload) = decode_pem(pem, ENCRYPTED_SECRET_LABEL)?;
+    let res = if tag != TAG_ENC_SK_QUAD || payload.len() <= ENC_SK_HEADER_LEN {
+        Err(ShieldError::InvalidKeyFormat)
+    } else {
+        let m_cost_bytes: [u8; 4] = payload[0..4]
+            .try_into()
+            .map_err(|_| ShieldError::InvalidKeyFormat)?;
+        let t_cost_bytes: [u8; 4] = payload[4..8]
+            .try_into()
+            .map_err(|_| ShieldError::InvalidKeyFormat)?;
+        let params = MemHardParams {
+            m_cost_kib: u32::from_le_bytes(m_cost_bytes),
+            t_cost: u32::from_le_bytes(t_cost_bytes),
+        };
+        params
+            .validate()
+            .map(|()| params)
+            .map_err(|_| ShieldError::InvalidKeyFormat)
+    };
+    payload.zeroize();
+    res
+}
+
 /// Decrypt a `CHAOS ENCRYPTED SECRET KEY` PEM block (`TAG_ENC_SK_QUAD = 0x31`) using `passphrase`.
 pub fn decode_encrypted_quad_secret_key(
     pem: &str,

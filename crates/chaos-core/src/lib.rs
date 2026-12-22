@@ -16,4 +16,4 @@ pub use kdf_memhard::{MemHardParams, cnn_kdf_memhard};
 pub use maps::{
     CustomMapFn, DEFAULT_RECIPE, FAST_RECIPE, MapKind, MapRegistry, MapSample, MapState,
 };
-pub use sponge::{CnnSponge, cnn_kdf};
+pub use sponge::{CnnSponge, SpongeMixMode, cnn_kdf};

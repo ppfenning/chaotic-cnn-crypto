@@ -669,3 +669,100 @@ fn combiner_two_way_key_disjointness_and_profile_domain_separation() {
         Some(ShieldError::AuthFailed)
     );
 }
+
+#[test]
+fn fast_chacha_steps_chaotic_recipe_on_every_chunk_and_ratchets_zero_chunks() {
+    let key = [0x5Au8; 32];
+    let nonce = [0xA5u8; 24];
+    let aad = b"fast-ratchet-audit";
+    let registry = MapRegistry::default();
+    let payload = vec![0u8; 150 * 1024]; // 3 chunks (64 KiB + 64 KiB + 22 KiB)
+
+    // 1. Different chaotic recipes must yield distinct chunk ciphertexts on every chunk (0, 1, 2)
+    let mut s_fast = ShieldAeadSession::new(
+        ShieldStreamProfile::FastChaCha,
+        &key,
+        &nonce,
+        aad,
+        &FAST_RECIPE,
+        &registry,
+    )
+    .expect("fast recipe init");
+    let mut s_def = ShieldAeadSession::new(
+        ShieldStreamProfile::FastChaCha,
+        &key,
+        &nonce,
+        aad,
+        &DEFAULT_RECIPE,
+        &registry,
+    )
+    .expect("default recipe init");
+
+    let mut fast_chunks = Vec::new();
+    for (idx, slice) in payload.chunks(65_536).enumerate() {
+        let is_final = idx == 2;
+        let (ns_f, ct_f) = s_fast
+            .seal_chunk(idx as u64, is_final, slice)
+            .expect("seal fast");
+        let (ns_d, ct_d) = s_def
+            .seal_chunk(idx as u64, is_final, slice)
+            .expect("seal default");
+        s_fast = ns_f;
+        s_def = ns_d;
+        assert_ne!(
+            ct_f, ct_d,
+            "FastChaCha chunk {idx} must depend on active chaotic map recipe"
+        );
+        fast_chunks.push(ct_f);
+    }
+
+    // 2. Identical all-zero 64 KiB chunks 0 and 1 must produce distinct, uncorrelated ciphertexts
+    assert_ne!(fast_chunks[0], fast_chunks[1]);
+    let n = 65_536.0_f64;
+    let mean0 = fast_chunks[0][..65_536]
+        .iter()
+        .map(|&b| f64::from(b))
+        .sum::<f64>()
+        / n;
+    let mean1 = fast_chunks[1][..65_536]
+        .iter()
+        .map(|&b| f64::from(b))
+        .sum::<f64>()
+        / n;
+    let (cov, v0, v1) = fast_chunks[0][..65_536]
+        .iter()
+        .zip(fast_chunks[1][..65_536].iter())
+        .fold((0.0, 0.0, 0.0), |(c, a, b), (&x, &y)| {
+            let dx = f64::from(x) - mean0;
+            let dy = f64::from(y) - mean1;
+            (c + dx * dy, a + dx * dx, b + dy * dy)
+        });
+    let corr = cov / (v0 * v1).sqrt();
+    assert!(
+        corr.abs() < 0.05,
+        "FastChaCha ratcheted zero chunks should be uncorrelated, got corr={corr}"
+    );
+
+    // 3. Full payload round-trip via shield_seal_payload / shield_open_payload
+    let sealed = shield_seal_payload(
+        ShieldStreamProfile::FastChaCha,
+        &key,
+        &nonce,
+        aad,
+        &FAST_RECIPE,
+        &registry,
+        &payload,
+    )
+    .expect("seal fast payload");
+    let opened = shield_open_payload(
+        ShieldStreamProfile::FastChaCha,
+        &key,
+        &nonce,
+        aad,
+        &FAST_RECIPE,
+        &registry,
+        &sealed,
+    )
+    .expect("open fast payload");
+    assert_eq!(opened, payload);
+}

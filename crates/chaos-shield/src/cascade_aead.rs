@@ -1,6 +1,6 @@
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use chaos_core::{AeadSession, CHUNK_SIZE, EncryptedChunk, MapRegistry, TAG_LEN, cnn_kdf};
+use chaos_core::{AeadSession, CHUNK_SIZE, CnnSponge, EncryptedChunk, MapRegistry, TAG_LEN, cnn_kdf};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::ShieldError;
@@ -18,13 +18,16 @@ const CHACHA_KEY_DOMAIN: &str = "ergodic-v3-aead-chacha-key";
 const CHACHA_NONCE_DOMAIN: &str = "ergodic-v3-aead-chacha-nonce";
 const CHAOS_KEY_DOMAIN: &[u8] = b"ergodic-v3-aead-chaos-key";
 const CHAOS_NONCE_DOMAIN: &[u8] = b"ergodic-v3-aead-chaos-nonce";
+const FAST_RATCHET_SPONGE_DOMAIN: &[u8] = b"ergodic-v3-fast-ratchet-v1";
+const FAST_CHUNK_KEY_DOMAIN: &[u8] = b"ergodic-v3-fast-chunk-key";
+const FAST_NEXT_ROOT_DOMAIN: &[u8] = b"ergodic-v3-fast-next-root";
 
 /// Symmetric streaming profile for `ShieldAeadSession`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShieldStreamProfile {
     /// Inner `chaos_core::AeadSession` (`CNN-v2`) wrapped inside outer `ChaCha20-Poly1305`.
     Cascade,
-    /// Single-pass `ChaCha20-Poly1305` keyed by `k_chacha XOR k_chaos`.
+    /// Single-pass `ChaCha20-Poly1305` with per-64-KiB chaotic attractor + keyed-`BLAKE3` dual key ratcheting.
     FastChaCha,
 }
 
@@ -49,7 +52,7 @@ impl ShieldStreamProfile {
 
 #[derive(Clone)]
 enum InnerChaosState {
-    None,
+    FastRatchet(Box<CnnSponge>),
     Deferred {
         root_key: Zeroizing<[u8; 32]>,
         nonce: Zeroizing<[u8; 24]>,
@@ -87,9 +90,44 @@ impl InnerChaosState {
                     &registry,
                 )?)
             }
-            Self::None => Err(ShieldError::InvalidHeader),
+            Self::FastRatchet(_) => Err(ShieldError::InvalidHeader),
         }
     }
+
+    fn into_fast_ratchet(self) -> Result<Box<CnnSponge>, ShieldError> {
+        match self {
+            Self::FastRatchet(sponge) => Ok(sponge),
+            Self::Deferred { .. } | Self::Active(_) => Err(ShieldError::InvalidHeader),
+        }
+    }
+}
+
+fn derive_fast_chunk_key(
+    chacha_root: &Zeroizing<[u8; 32]>,
+    sponge: CnnSponge,
+    chunk_index: u64,
+    is_final: bool,
+) -> (Zeroizing<[u8; 32]>, CnnSponge, Zeroizing<[u8; 32]>) {
+    let (next_sponge, raw_k_chaos_i) = sponge.ratchet_chunk_key_32(chunk_index, is_final);
+    let k_chaos_i = Zeroizing::new(raw_k_chaos_i);
+    let idx_le = chunk_index.to_le_bytes();
+    let final_byte = [u8::from(is_final)];
+    let k_chacha_i = Zeroizing::new(blake3_keyed_prf(
+        chacha_root,
+        FAST_CHUNK_KEY_DOMAIN,
+        &[&idx_le, &final_byte],
+    ));
+    let k_chunk = Zeroizing::new(xor_32(&k_chacha_i, &k_chaos_i));
+    let next_chacha_root = if is_final {
+        Zeroizing::new([0u8; 32])
+    } else {
+        Zeroizing::new(blake3_keyed_prf(
+            chacha_root,
+            FAST_NEXT_ROOT_DOMAIN,
+            &[&idx_le],
+        ))
+    };
+    (next_chacha_root, next_sponge, k_chunk)
 }
 
 /// Pure streaming shielded AEAD session with owned `self` state transitions.
@@ -176,13 +214,27 @@ impl ShieldAeadSession {
                     CHAOS_KEY_DOMAIN,
                     &[profile_tag, key, nonce, recipe],
                 ));
-                let k_fast = Zeroizing::new(xor_32(&k_chacha, &k_chaos));
+                let nonce_chaos_full = Zeroizing::new(cnn_kdf(
+                    CHAOS_NONCE_DOMAIN,
+                    &[profile_tag, key, nonce, recipe],
+                ));
+                let mut nonce_chaos = Zeroizing::new([0u8; 24]);
+                nonce_chaos.copy_from_slice(&nonce_chaos_full[..24]);
+                let sponge = CnnSponge::init(
+                    FAST_RATCHET_SPONGE_DOMAIN,
+                    &k_chaos,
+                    &nonce_chaos,
+                    recipe,
+                    registry,
+                )?
+                .absorb(&(aad.len() as u64).to_le_bytes())
+                .absorb(aad);
                 Ok(Self {
                     profile,
-                    chacha_key: k_fast,
+                    chacha_key: k_chacha,
                     base_nonce_chacha,
                     aad: aad.to_vec(),
-                    inner_chaos: InnerChaosState::None,
+                    inner_chaos: InnerChaosState::FastRatchet(Box::new(sponge)),
                 })
             }
         }
@@ -199,12 +251,12 @@ impl ShieldAeadSession {
             return Err(ShieldError::InvalidChunkLength);
         }
 
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(&*self.chacha_key));
         let nonce_bytes = derive_chunk_nonce(&self.base_nonce_chacha, chunk_index, is_final);
         let chunk_aad = build_chunk_aad(&self.aad, chunk_index, is_final);
 
         match self.profile {
             ShieldStreamProfile::Cascade => {
+                let cipher = ChaCha20Poly1305::new(Key::from_slice(&*self.chacha_key));
                 let inner = self
                     .inner_chaos
                     .into_active(self.profile.domain_tag(), &self.aad)?;
@@ -236,6 +288,10 @@ impl ShieldAeadSession {
                 ))
             }
             ShieldStreamProfile::FastChaCha => {
+                let sponge = *self.inner_chaos.into_fast_ratchet()?;
+                let (next_chacha_key, next_sponge, k_chunk) =
+                    derive_fast_chunk_key(&self.chacha_key, sponge, chunk_index, is_final);
+                let cipher = ChaCha20Poly1305::new(Key::from_slice(&*k_chunk));
                 let outer = cipher
                     .encrypt(
                         Nonce::from_slice(&nonce_bytes),
@@ -246,7 +302,16 @@ impl ShieldAeadSession {
                     )
                     .map_err(|_| ShieldError::AuthFailed)?;
 
-                Ok((self, outer))
+                Ok((
+                    Self {
+                        profile: self.profile,
+                        chacha_key: next_chacha_key,
+                        base_nonce_chacha: self.base_nonce_chacha,
+                        aad: self.aad,
+                        inner_chaos: InnerChaosState::FastRatchet(Box::new(next_sponge)),
+                    },
+                    outer,
+                ))
             }
         }
     }
@@ -266,12 +331,12 @@ impl ShieldAeadSession {
             return Err(ShieldError::InvalidChunkLength);
         }
 
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(&*self.chacha_key));
         let nonce_bytes = derive_chunk_nonce(&self.base_nonce_chacha, chunk_index, is_final);
         let chunk_aad = build_chunk_aad(&self.aad, chunk_index, is_final);
 
         match self.profile {
             ShieldStreamProfile::Cascade => {
+                let cipher = ChaCha20Poly1305::new(Key::from_slice(&*self.chacha_key));
                 // Constant-time outer Poly1305 gate runs strictly BEFORE inner chaos AEAD.
                 let mut inner_body = cipher
                     .decrypt(
@@ -322,6 +387,10 @@ impl ShieldAeadSession {
                 ))
             }
             ShieldStreamProfile::FastChaCha => {
+                let sponge = *self.inner_chaos.into_fast_ratchet()?;
+                let (next_chacha_key, next_sponge, k_chunk) =
+                    derive_fast_chunk_key(&self.chacha_key, sponge, chunk_index, is_final);
+                let cipher = ChaCha20Poly1305::new(Key::from_slice(&*k_chunk));
                 let plaintext = cipher
                     .decrypt(
                         Nonce::from_slice(&nonce_bytes),
@@ -332,7 +401,16 @@ impl ShieldAeadSession {
                     )
                     .map_err(|_| ShieldError::AuthFailed)?;
 
-                Ok((self, plaintext))
+                Ok((
+                    Self {
+                        profile: self.profile,
+                        chacha_key: next_chacha_key,
+                        base_nonce_chacha: self.base_nonce_chacha,
+                        aad: self.aad,
+                        inner_chaos: InnerChaosState::FastRatchet(Box::new(next_sponge)),
+                    },
+                    plaintext,
+                ))
             }
         }
     }

@@ -16,7 +16,7 @@ pub use armor::{
     TAG_ENC_SK_QUAD, TAG_PK_QUAD, TAG_SK_QUAD, decode_encrypted_quad_secret_key,
     decode_quad_public_key, decode_quad_secret_key, encode_encrypted_quad_secret_key,
     encode_quad_public_key, encode_quad_secret_key, is_encrypted_quad_secret_key_pem,
-    is_quad_public_key_pem, is_quad_secret_key_pem,
+    is_quad_public_key_pem, is_quad_secret_key_pem, peek_encrypted_quad_secret_key_kdf_params,
 };
 pub use cascade_aead::{
     CASCADE_EXTRA_LEN, FAST_CHACHA_TAG_LEN, ShieldAeadSession, ShieldStreamProfile,

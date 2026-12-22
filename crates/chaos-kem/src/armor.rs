@@ -200,6 +200,32 @@ pub fn encode_encrypted_secret_key(
     Ok(encode_pem(ENCRYPTED_SECRET_LABEL, TAG_ENC_SK, &enc_payload))
 }
 
+/// Inspect the unauthenticated KDF cost parameters of a `CHAOS ENCRYPTED SECRET KEY` PEM block
+/// before allocating any memory-hard KDF arena.
+pub fn peek_encrypted_secret_key_kdf_params(pem: &str) -> Result<MemHardParams, KemError> {
+    let (tag, mut payload) = decode_pem(pem, ENCRYPTED_SECRET_LABEL)?;
+    let res = if tag != TAG_ENC_SK || payload.len() <= ENC_SK_HEADER_LEN {
+        Err(KemError::InvalidKeyFormat)
+    } else {
+        let m_cost_bytes: [u8; 4] = payload[0..4]
+            .try_into()
+            .map_err(|_| KemError::InvalidKeyFormat)?;
+        let t_cost_bytes: [u8; 4] = payload[4..8]
+            .try_into()
+            .map_err(|_| KemError::InvalidKeyFormat)?;
+        let params = MemHardParams {
+            m_cost_kib: u32::from_le_bytes(m_cost_bytes),
+            t_cost: u32::from_le_bytes(t_cost_bytes),
+        };
+        params
+            .validate()
+            .map(|()| params)
+            .map_err(|_| KemError::InvalidKeyFormat)
+    };
+    payload.zeroize();
+    res
+}
+
 /// Decrypt a `CHAOS ENCRYPTED SECRET KEY` PEM block using `passphrase`.
 pub fn decode_encrypted_secret_key(pem: &str, passphrase: &[u8]) -> Result<SecretKey, KemError> {
     let (tag, payload) = decode_pem(pem, ENCRYPTED_SECRET_LABEL)?;

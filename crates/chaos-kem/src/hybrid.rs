@@ -321,9 +321,8 @@ pub fn decaps(sk: &SecretKey, capsule: &[u8]) -> Result<[u8; 32], KemError> {
 type Seed32 = Zeroizing<[u8; 32]>;
 
 fn split_seed64(seed: &[u8; 64]) -> (Seed32, Seed32) {
-    let (left, right) = seed.split_at(32);
-    let a: [u8; 32] = left.try_into().unwrap_or([0u8; 32]);
-    let b: [u8; 32] = right.try_into().unwrap_or([0u8; 32]);
+    let a: [u8; 32] = core::array::from_fn(|i| seed[i]);
+    let b: [u8; 32] = core::array::from_fn(|i| seed[32 + i]);
     (Zeroizing::new(a), Zeroizing::new(b))
 }
 
