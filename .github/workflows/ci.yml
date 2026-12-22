@@ -5,6 +5,9 @@ on:
     branches: ["main", "phase-*"]
   pull_request:
 
+env:
+  EXPECTED_KAT_HEX: "961a667be97e88ea5af3c4366479be606611293b87a635d51d100153d4942d50"
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -15,3 +18,29 @@ jobs:
           components: clippy
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Verify LattesFp curve parameters
+        run: python3 scripts/verify_lattes_params.py
+      - name: Verify 9-primitive cross-ISA KAT digest (x86_64)
+        run: |
+          ACTUAL=$(cargo run --release -p chaos-bench --example kat_fingerprint | python3 -c "import json,sys; print(json.load(sys.stdin)['combined_kat_hex'])")
+          echo "KAT digest (x86_64): $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED_KAT_HEX"
+
+  test-aarch64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
+      - name: Verify 9-primitive cross-ISA KAT digest (aarch64)
+        run: |
+          ACTUAL=$(cargo run --release -p chaos-bench --example kat_fingerprint | python3 -c "import json,sys; print(json.load(sys.stdin)['combined_kat_hex'])")
+          echo "KAT digest (aarch64): $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED_KAT_HEX"
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - run: cargo check --workspace --all-targets
